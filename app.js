@@ -277,7 +277,41 @@ function renderSharedDiagram(source) {
   return renderPixelComparison(source);
 }
 
+function renderArtifactExample(source) {
+  const pattern = /<card\b[^>]*>\s*<grid\b[^>]*>\s*\{#each \[0,1\] as n\}\s*<grid-item>[\s\S]*?<\/grid-item>\s*\{\/each\}\s*<\/grid>\s*<caption>([^<]+)<\/caption>\s*<\/card>/g;
+  for (const match of source.matchAll(pattern)) {
+    const template = match[0];
+    if (!template.includes('100+(i+Math.floor(i/8))%2') ||
+        !template.includes('"#8f8f8f":"#f3f3f3"') ||
+        !template.includes('棋盘格异常更加明显')) continue;
+
+    const grid = (generated, mapped, label) => {
+      const cells = Array.from({length: 64}, (_, i) => {
+        const row = Math.floor(i / 8);
+        const column = i % 8;
+        const alternate = generated && (row + column) % 2;
+        const fill = mapped ? (alternate ? '#f3f3f3' : '#8f8f8f') : (alternate ? '#656565' : '#646464');
+        return `<rect x="${column * 18}" y="${row * 18}" width="18" height="18" fill="${fill}"/>`;
+      }).join('');
+      return `<svg class="artifact-grid" viewBox="0 0 144 144" role="img" aria-label="${label}">${cells}</svg><p>${label}</p>`;
+    };
+    const columns = [false, true].map(generated => {
+      const before = grid(generated, false, generated ? '存在微弱周期性异常' : '像素值相同');
+      const after = grid(generated, true, generated ? '棋盘格异常更加明显' : '仍然保持均匀');
+      return `<div class="artifact-column"><strong>${generated ? 'AI 生成图像' : '真实图像'}</strong>${before}<span class="artifact-step">↓ 像素级映射 ↓</span>${after}</div>`;
+    }).join('');
+    const html = `<figure class="component-box artifact-example"><div class="artifact-columns">${columns}</div><figcaption>${escapeHTML(match[1].trim())}</figcaption></figure>`;
+    return {start: match.index, end: match.index + template.length, html};
+  }
+  return null;
+}
+
 function renderMarkdown(source) {
+  const artifactExample = renderArtifactExample(source);
+  if (artifactExample) {
+    return renderMarkdown(source.slice(0, artifactExample.start)) + artifactExample.html +
+      renderMarkdown(source.slice(artifactExample.end));
+  }
   const focusSurvey = source.match(/\{@body const \[choice,setChoice\]\s*=\s*DIL\.useState\("([ABC])"\)\}\s*<box\b[^>]*>\s*<radio-group\b[^>]*value=\{choice\}[^>]*>([\s\S]*?)<\/radio-group>\s*<button\b[^\r\n]*>确定研究侧重点<\/button>\s*<\/box>/);
   if (focusSurvey) {
     const rendered = renderFocusSurvey(focusSurvey[2], focusSurvey[1]);
