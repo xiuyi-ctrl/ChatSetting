@@ -366,6 +366,16 @@ class Handler(SimpleHTTPRequestHandler):
                 del self.headers['If-Modified-Since']
         super().do_GET()
 
+    def accepts_extension_request(self):
+        return (self.headers.get('Origin', '').startswith('chrome-extension://')
+                and self.headers.get_content_type() == 'application/json')
+
+    def finish_extension_import(self, result):
+        with PENDING_LOCK:
+            PENDING_IMPORTS.append(result)
+            del PENDING_IMPORTS[:-3]
+        return {'ok': True, 'turns': len(result['turns']), 'images': result['imageCount']}
+
     def do_POST(self):
         if self.path not in ('/api/parse', '/api/parse-link', '/api/extension-import', '/api/extension-share'):
             self.send_error(404)
@@ -377,7 +387,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         try:
             if self.path == '/api/extension-share':
-                if not self.headers.get('Origin', '').startswith('chrome-extension://') or self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                if not self.accepts_extension_request():
                     raise ValueError('只接受浏览器扩展导入')
                 url = json.loads(self.rfile.read(length)).get('url', '')
                 parsed = urlparse(url.strip())
@@ -386,14 +396,11 @@ class Handler(SimpleHTTPRequestHandler):
                     raise ValueError('请提供公开的 ChatGPT 分享链接')
                 result = read_chatgpt_share(match.group(1))
             elif self.path == '/api/extension-import':
-                if not self.headers.get('Origin', '').startswith('chrome-extension://') or self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
+                if not self.accepts_extension_request():
                     raise ValueError('只接受浏览器扩展导入')
                 data = json.loads(self.rfile.read(length))
                 result = parse_chatgpt_payload(data.get('url', ''), data.get('shared'), data.get('images'))
-                with PENDING_LOCK:
-                    PENDING_IMPORTS.append(result)
-                    del PENDING_IMPORTS[:-3]
-                result = {'ok': True, 'turns': len(result['turns']), 'images': result['imageCount']}
+                result = self.finish_extension_import(result)
             elif self.path == '/api/parse-link':
                 result = parse_share_link(json.loads(self.rfile.read(length)).get('url', ''))
             else:

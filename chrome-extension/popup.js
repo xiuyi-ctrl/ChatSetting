@@ -1,6 +1,53 @@
 const button = document.getElementById('import');
 const status = document.getElementById('status');
 const open = document.getElementById('open');
+const target = document.getElementById('target');
+const cloudOrigin = 'https://chatsetting.onrender.com';
+const localOrigin = 'http://127.0.0.1:8765';
+
+async function siteTab(origin) {
+  const tabs = await chrome.tabs.query({url: [origin + '/', origin + '/interface-sample.html'], currentWindow: true});
+  return tabs[0];
+}
+
+async function importRequest(origin, tab, path, data) {
+  if (origin === cloudOrigin) {
+    const [execution] = await chrome.scripting.executeScript({
+      target: {tabId: tab.id}, world: 'MAIN',
+      args: [origin, path, data],
+      func: async (expectedOrigin, api, payload) => {
+        if (location.origin !== expectedOrigin || typeof importExtensionDocument !== 'function') {
+          return {error: '请先登录云端对话拾页并刷新网页。'};
+        }
+        try {
+          const response = await fetch(api, {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify(payload), mode: 'same-origin', credentials: 'same-origin'
+          });
+          if (response.status === 401) return {error: '请先在云端对话拾页登录。'};
+          const result = await response.json().catch(() => null);
+          if (!response.ok || !result) return {error: result?.error || '云端未能处理导入，请确认部署已更新。'};
+          if (api === '/api/extension-import') {
+            await importExtensionDocument(result);
+            return {turns: result.turns.length, images: result.imageCount};
+          }
+          return result;
+        } catch (error) {
+          return {error: error.message || '无法连接云端服务。'};
+        }
+      }
+    });
+    if (!execution?.result || execution.result.error) throw new Error(execution?.result?.error || '请刷新云端对话拾页后重试。');
+    return execution.result;
+  }
+  const response = await fetch(localOrigin + path, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+  }).catch(() => { throw new Error('无法连接本地服务，请先运行 python server.py。'); });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new Error(result?.error || '本地服务未能处理导入。');
+  return result;
+}
+
 async function cropScreenshot(dataUrl, rect, viewport) {
   const image = new Image();
   image.src = dataUrl;
@@ -15,13 +62,16 @@ async function cropScreenshot(dataUrl, rect, viewport) {
   return canvas.toDataURL('image/png');
 }
 open.addEventListener('click', async () => {
-  const tabs = await chrome.tabs.query({});
-  const existing = tabs.find(tab => tab.url?.startsWith('http://127.0.0.1:8765/interface-sample.html'));
+  const origin = target.value === 'cloud' ? cloudOrigin : localOrigin;
+  const existing = await siteTab(origin);
   if (existing) await chrome.tabs.update(existing.id, {active: true});
-  else await chrome.tabs.create({url: 'http://127.0.0.1:8765/interface-sample.html'});
+  else await chrome.tabs.create({url: origin + '/interface-sample.html'});
 });
+target.addEventListener('change', () => { open.hidden = true; status.textContent = ''; });
 button.addEventListener('click', async () => {
+  const origin = target.value === 'cloud' ? cloudOrigin : localOrigin;
   button.disabled = true;
+  target.disabled = true;
   button.textContent = '正在导入…';
   open.hidden = true;
   status.textContent = '正在读取对话结构…';
@@ -30,11 +80,11 @@ button.addEventListener('click', async () => {
     if (!/^https:\/\/chatgpt\.com\/share\/[0-9a-f-]+\/?$/i.test(tab?.url || '')) {
       throw new Error('请先打开 ChatGPT 分享链接。');
     }
-    const shareResponse = await fetch('http://127.0.0.1:8765/api/extension-share', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({url: tab.url})
-    }).catch(() => { throw new Error('无法连接本地服务，请先运行 python server.py。'); });
-    const shared = await shareResponse.json();
-    if (!shareResponse.ok) throw new Error(shared.error || '分享内容读取失败');
+    const destination = origin === cloudOrigin ? await siteTab(origin) : null;
+    if (origin === cloudOrigin && !destination) {
+      throw new Error('请先打开并登录云端对话拾页，保留该标签页后再回来导入。');
+    }
+    const shared = await importRequest(origin, destination, '/api/extension-share', {url: tab.url});
     const imageParts = (shared.linear_conversation || []).flatMap(node =>
       ((node.message || {}).content || {}).parts || []).filter(part =>
       part && typeof part === 'object' && part.content_type === 'image_asset_pointer');
@@ -79,21 +129,16 @@ button.addEventListener('click', async () => {
       data.unresolved = pointers.length - Object.keys(data.images).length;
     }
     data.shared = shared;
-    const response = await fetch('http://127.0.0.1:8765/api/extension-import', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
-    }).catch(() => { throw new Error('无法连接本地服务，请先运行 python server.py。'); });
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({}));
-      throw new Error(error.error || '本地服务未接收导入内容，请检查服务状态。');
-    }
-    const result = await response.json();
+    const result = await importRequest(origin, destination, '/api/extension-import', data);
     status.textContent = `已导入 ${result.turns} 轮、${result.images} 张图片。` +
       (data.unresolved ? ` 另有 ${data.unresolved} 张图片未读到（页面候选 ${data.diagnostics?.candidates || 0} 张；预览定位 ${data.diagnostics?.previewFound ? '成功' : '失败'}；${data.diagnostics?.failures?.join('；') || '原因未知'}）。` : '');
     open.hidden = false;
   } catch (error) {
     status.textContent = error.message || '导入失败';
+    if (origin === cloudOrigin) open.hidden = false;
   } finally {
     button.disabled = false;
+    target.disabled = false;
     button.textContent = '导入当前分享页';
   }
 });

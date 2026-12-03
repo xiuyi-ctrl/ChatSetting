@@ -839,7 +839,11 @@ async function initialize() {
     }
   } catch (_) { updateWorkspace(); render(); }
 }
-initialize();
+const workspaceReady = initialize();
+async function importExtensionDocument(result) {
+  await workspaceReady;
+  await addDocument(result, true);
+}
 if (localServer && !window.AndroidBridge) {
   let checkingImport = false;
   setInterval(async () => {

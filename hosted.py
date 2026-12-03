@@ -35,8 +35,10 @@ class HostedHandler(Handler):
                 asset = Path(self.translate_path(path)).resolve()
                 if asset.is_relative_to(ROOT / 'assets') and asset.is_file():
                     return True
-        if self.command == 'POST' and self.path in ('/api/parse', '/api/parse-link'):
-            expected_type = ('application/json' if path == '/api/parse-link' else
+        if self.command == 'POST' and self.path in (
+            '/api/parse', '/api/parse-link', '/api/extension-share', '/api/extension-import'
+        ):
+            expected_type = ('application/json' if path != '/api/parse' else
                              'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
             if self.headers.get_content_type() == expected_type and self.headers.get('Sec-Fetch-Site') != 'cross-site':
                 return True
@@ -45,6 +47,13 @@ class HostedHandler(Handler):
 
         self.send_error(404)
         return False
+
+    def accepts_extension_request(self):
+        return (self.headers.get('Sec-Fetch-Site') == 'same-origin'
+                and self.headers.get_content_type() == 'application/json')
+
+    def finish_extension_import(self, result):
+        return result
 
     def send_head(self):
         if urlsplit(self.path).path == '/healthz':
