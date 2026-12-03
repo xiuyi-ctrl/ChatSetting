@@ -261,7 +261,7 @@ function renderMarkdown(source) {
     if (filter) return renderMarkdown(source.slice(0, filterStart)) + filter +
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
-  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<\/?(?:box|grid|grid-item|row|text|list|list-item|CodeBlock|badge|title|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
+  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<\/?(?:box|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
   if (!tags.test(source)) return renderPlainMarkdown(source);
   tags.lastIndex = 0;
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
@@ -353,7 +353,7 @@ function renderBlocks(blocks, label, markdown = false, side = '') {
 let expandedTurn = null;
 
 function answerSections() {
-  const headings = [...$('answer').querySelectorAll('.markdown > :is(h1,h2,h3,h4,h5,h6), .word-section-heading')];
+  const headings = [...$('answer').querySelectorAll(':is(.markdown,.component-writingblock) > :is(h1,h2,h3,h4,h5,h6), .word-section-heading')];
   const numbered = headings.filter(heading => numberedSection.test(heading.textContent.trim()));
   const candidates = numbered.length ? numbered : headings;
   const level = Math.min(...candidates.map(heading => Number(heading.tagName[1])));
