@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: chatsetting
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python hosted.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: CHATSETTING_PASSWORD
+        sync: false

@@ -27,6 +27,14 @@ python server.py
 
 扩展只在你点击按钮后读取当前分享页，并将该页对话与图片发送到本机 `127.0.0.1:8765`。它不会发送登录 Cookie。扩展会尝试读取图片原数据，失败时打开大图预览后截取；若仍无法读取，图片会保留原分享页入口，扩展会报告未读取的数量。多图自动预览曾用包含两张图片的分享链接在 Chrome 中验证；Edge 仍需用实际分享页验证，ChatGPT 页面结构变化后也可能需要调整。
 
+## 从 GitHub 部署个人网页版
+
+1. 登录 [Render 控制台](https://dashboard.render.com/)，选择 **New → Blueprint**，连接 GitHub 仓库并选择 main 分支中的 render.yaml。
+2. 在 Render 设置 CHATSETTING_PASSWORD，使用至少 16 个字符的独立密码。
+3. 部署完成后，打开 Render 分配的 HTTPS 地址。浏览器弹出登录框时，用户名填 owner，密码填上一步设定的值。
+
+网站支持 Word 上传和公开分享链接导入。已有记录保存在原浏览器站点中，访问新域名需要重新导入。Chrome / Edge 图片导入扩展仍用于本地版。
+
 ## Android APK
 
 调试安装包位于 `android/app/build/outputs/apk/debug/app-debug.apk`。安装后可在手机上独立导入 Word 文档，或联网导入公开 ChatGPT / DeepSeek 分享链接，无需启动电脑上的 Python 服务。手机端会尝试下载 ChatGPT 分享图片；若图片需要登录而无法下载，可在缺图位置点击“从手机选择图片补全”，从相册选取已保存的原图。APK 不包含本地 `sample.docx`。目前为调试签名版本；正式发布需配置发布签名，并在真机验证文件选择、链接导入、图片和公式。

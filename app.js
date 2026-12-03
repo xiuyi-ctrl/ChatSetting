@@ -809,6 +809,8 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowDown' && selected < docs[activeDoc].turns.length - 1) { docs[activeDoc].selected = ++selected; render(); savePosition(); }
 });
 
+const localServer = ['127.0.0.1', 'localhost'].includes(location.hostname);
+
 async function initialize() {
   try {
     const state = await restore();
@@ -823,7 +825,7 @@ async function initialize() {
   } catch (_) {
     $('parseStatus').textContent = '浏览器本地存储不可用';
   }
-  if (window.AndroidBridge) { updateWorkspace(); render(); return; }
+  if (!localServer || window.AndroidBridge) { updateWorkspace(); render(); return; }
   try {
     const response = await fetch('/api/sample');
     if (!response.ok) { updateWorkspace(); render(); return; }
@@ -838,7 +840,7 @@ async function initialize() {
   } catch (_) { updateWorkspace(); render(); }
 }
 initialize();
-if (!window.AndroidBridge) {
+if (localServer && !window.AndroidBridge) {
   let checkingImport = false;
   setInterval(async () => {
     if (checkingImport) return;
