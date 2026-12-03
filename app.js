@@ -320,6 +320,24 @@ function renderMarkdown(source) {
   return html;
 }
 
+const numberedSection = /^[一二三四五六七八九十百]+、\s*\S/;
+
+function renderWordAnswer(text) {
+  const html = [];
+  let paragraph = [];
+  for (const line of text.split('\n')) {
+    if (numberedSection.test(line.trim())) {
+      if (paragraph.length) html.push('<p>' + paragraph.join('<br>') + '</p>');
+      html.push('<h2 class="word-section-heading">' + escapeHTML(line.trim()) + '</h2>');
+      paragraph = [];
+    } else {
+      paragraph.push(escapeHTML(line));
+    }
+  }
+  if (paragraph.length) html.push('<p>' + paragraph.join('<br>') + '</p>');
+  return html.join('');
+}
+
 function renderBlocks(blocks, label, markdown = false, side = '') {
   return blocks.map((block, index) => block.type === 'image'
     ? `<div class="image-wrap"><img src="${block.value}" alt="${label}中的图片" tabindex="0"></div><div class="image-caption">${markdown ? '分享链接图片' : 'Word 文档内嵌图片'} · 点击查看大图</div>`
@@ -328,7 +346,18 @@ function renderBlocks(blocks, label, markdown = false, side = '') {
     : block.type === 'missing-image'
       ? `<div class="missing-image">这张图片暂时无法从 ChatGPT 分享链接读取。<a href="${escapeHTML(block.value)}" target="_blank" rel="noopener noreferrer">在原分享页查看图片 ↗</a>${window.AndroidBridge ? `<button type="button" class="fill-image" data-side="${side}" data-index="${index}">从手机选择图片补全</button>` : ''}</div>`
     : markdown ? `<div class="markdown">${renderMarkdown(block.value)}</div>`
-      : `<p>${escapeHTML(block.value).replaceAll('\n', '<br>')}</p>`).join('') || '<p class="empty">没有文字或图片</p>';
+      : side === 'answer' ? renderWordAnswer(block.value)
+        : `<p>${escapeHTML(block.value).replaceAll('\n', '<br>')}</p>`).join('') || '<p class="empty">没有文字或图片</p>';
+}
+
+let expandedTurn = null;
+
+function answerSections() {
+  const headings = [...$('answer').querySelectorAll('.markdown > :is(h1,h2,h3,h4,h5,h6), .word-section-heading')];
+  const numbered = headings.filter(heading => numberedSection.test(heading.textContent.trim()));
+  const candidates = numbered.length ? numbered : headings;
+  const level = Math.min(...candidates.map(heading => Number(heading.tagName[1])));
+  return candidates.filter(heading => Number(heading.tagName[1]) === level);
 }
 
 function renderList() {
@@ -337,18 +366,47 @@ function renderList() {
   const query = $('search').value.trim().toLowerCase();
   const matches = doc.turns.map((turn, index) => ({turn, index}))
     .filter(({turn}) => (textOf(turn.question) + ' ' + textOf(turn.answer)).toLowerCase().includes(query));
+  const sections = answerSections();
+  const expanded = expandedTurn === doc.turns[selected] && sections.length > 0;
   $('count').textContent = query ? `找到 ${matches.length} 轮` : `共 ${doc.turns.length} 轮`;
   $('turns').innerHTML = matches.length ? matches.map(({turn, index}) => {
     const summary = textOf(turn.question).slice(0, 27) || (turn.question.some(b => b.type === 'attachment') ? '附件提问' : '图片提问');
     const hasImage = turn.question.some(b => b.type === 'image' || b.type === 'missing-image') || turn.answer.some(b => b.type === 'image' || b.type === 'missing-image');
-    return `<button class="turn ${selected === index ? 'active' : ''}" data-index="${index}"><span class="num">${String(index + 1).padStart(2, '0')}</span><b>${escapeHTML(summary)}</b><small>${turn.warnings.length ? escapeHTML(turn.warnings.join('、')) : '完整问答'}${hasImage ? '<span class="pill">图片</span>' : ''}</small></button>`;
+    const active = selected === index;
+    const expandable = active && sections.length > 0;
+    const outline = active && expanded ? `<div class="turn-outline" aria-label="本轮章节"><button type="button" data-section="-1">查看整轮</button>${sections.map((heading, section) =>
+      `<button type="button" data-section="${section}">${escapeHTML(heading.textContent.trim())}</button>`
+    ).join('')}</div>` : '';
+    return `<button class="turn ${active ? 'active' : ''}${expandable ? ' has-outline' : ''}" data-index="${index}"${expandable ? ` aria-expanded="${expanded}"` : ''}><span class="num">${String(index + 1).padStart(2, '0')}</span><b>${escapeHTML(summary)}</b><small>${turn.warnings.length ? escapeHTML(turn.warnings.join('、')) : '完整问答'}${hasImage ? '<span class="pill">图片</span>' : ''}</small></button>${outline}`;
   }).join('') : '<div class="empty">没有找到匹配的轮次</div>';
-  document.querySelectorAll('.turn').forEach(button => button.addEventListener('click', () => {
-    selected = Number(button.dataset.index);
+  $('turns').querySelectorAll('.turn').forEach(button => button.addEventListener('click', event => {
+    const index = Number(button.dataset.index);
+    const turn = doc.turns[index];
+    if (index === selected && sections.length) {
+      expandedTurn = expanded ? null : turn;
+      renderList();
+      if (event.detail === 0) $('turns').querySelector('.turn.active').focus({preventScroll: true});
+      return;
+    }
+    selected = index;
     doc.selected = selected;
+    expandedTurn = turn;
     render();
-    setMobileView('read');
+    document.querySelector('.main').scrollTop = 0;
+    if (!answerSections().length) setMobileView('read');
     savePosition();
+  }));
+  $('turns').querySelectorAll('[data-section]').forEach(button => button.addEventListener('click', () => {
+    setMobileView('read');
+    const pane = document.querySelector('.main');
+    const heading = sections[Number(button.dataset.section)];
+    if (!heading) {
+      pane.scrollTop = 0;
+      return;
+    }
+    heading.tabIndex = -1;
+    heading.focus({preventScroll: true});
+    pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
   }));
   revealInList($('turns'), $('turns').querySelector('.turn.active'));
 }
