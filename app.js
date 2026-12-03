@@ -227,6 +227,56 @@ function bindChecklists(root) {
   });
 }
 
+function renderPixelComparison(source) {
+  const before = source.includes('viewBox="0 0 320 115"') && source.includes('96-7*i');
+  const after = source.includes('viewBox="0 0 320 135"') && source.includes('90-v*30');
+  if (!before && !after) return null;
+  const numbers = source.match(/\{#each \[(-?\d+(?:\.\d+)?(?:,\s*-?\d+(?:\.\d+)?){5})\] as v,i\}/)?.[1];
+  if (!numbers) return null;
+  const values = numbers.split(',').map(Number);
+  if (!values.every(value => Number.isFinite(value) &&
+      (before ? Number.isInteger(value) && value >= 0 && value <= 255 : Math.abs(value) <= 1.28))) return null;
+
+  const color = before ? '#5795c7' : '#D97732';
+  const points = values.map((value, i) => [55 + i * 45, before ? 96 - i * 7 : (90 - value * 30).toFixed(2)]);
+  const swatches = values.map((value, i) => {
+    const x = points[i][0];
+    const gray = before ? value : Math.round((value + 1.28) / 2.56 * 255);
+    const label = before ? value : value.toFixed(2);
+    return `<rect x="${x - 20}" y="4" width="40" height="28" rx="2" fill="rgb(${gray},${gray},${gray})"/><text x="${x}" y="47" font-size="10" text-anchor="middle" fill="currentColor">${label}</text>`;
+  }).join('');
+  const dots = points.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="3.5" fill="${color}"/>`).join('');
+  const baseline = after ? '<path d="M35 90 H302" stroke="currentColor" stroke-opacity=".2" stroke-dasharray="4 3"/>' : '';
+  return `<svg class="component-diagram component-pixel-comparison" viewBox="0 0 320 ${before ? 115 : 135}" role="img" aria-label="${before ? '映射前' : '映射后'}的像素值：${values.join('、')}">${swatches}${baseline}<polyline points="${points.join(' ')}" fill="none" stroke="${color}" stroke-width="2.5"/>${dots}</svg>`;
+}
+
+function renderSharedDiagram(source) {
+  if (/viewBox="0 0 300 95"/.test(source) && source.includes('n*155+15') &&
+      source.includes('真实图像') && source.includes('AI 生成图像')) {
+    const landscape = '<rect width="115" height="65" rx="4" fill="#b2d4e5"/><circle cx="88" cy="15" r="9" fill="#f2d28b"/><path d="M0 56 L30 18 L59 46 L82 26 L115 55 V65 H0Z" fill="#63897a"/><path d="M0 57 Q40 44 75 56 T115 52 V65 H0Z" fill="#365e4e"/>';
+    const panels = ['真实图像', 'AI 生成图像'].map((label, index) => {
+      const overlay = index ? Array.from({length: 24}, (_, i) =>
+        `<rect x="${i % 8 * 14}" y="${Math.floor(i / 8) * 21}" width="14" height="21" fill="#c3bdd3" opacity=".12"/>`
+      ).join('') : '';
+      return `<g transform="translate(${15 + index * 155},3)">${landscape}${overlay}<text x="57" y="84" text-anchor="middle" font-size="11" fill="currentColor">${label}</text></g>`;
+    }).join('');
+    return `<svg class="component-diagram" viewBox="0 0 300 95" role="img" aria-label="真实图像与 AI 生成图像示意">${panels}</svg>`;
+  }
+  if (/viewBox="0 0 300 72"/.test(source) && source.includes('length:288') && source.includes('Math.sin(i*17.23)')) {
+    const palette = ['#a0a2a0', '#4d5f65', '#beb6ac', '#777280', '#d3d0c6', '#8c9f97'];
+    const pixels = Array.from({length: 576}, (_, index) => {
+      const i = index % 288;
+      const row = Math.floor(i / 24);
+      const column = i % 24;
+      const right = index >= 288;
+      const color = right ? ((row + column) % 2 ? 4 : 1) : Math.floor(Math.abs(Math.sin(i * 17.23) * 6));
+      return `<rect x="${((right ? 170 : 15) + column * 4.8).toFixed(1)}" y="${(4 + row * 4.8).toFixed(1)}" width="4.9" height="4.9" fill="${palette[color]}"/>`;
+    }).join('');
+    return `<svg class="component-diagram" viewBox="0 0 300 72" role="img" aria-label="两种像素映射结果示意">${pixels}</svg>`;
+  }
+  return renderPixelComparison(source);
+}
+
 function renderMarkdown(source) {
   const focusSurvey = source.match(/\{@body const \[choice,setChoice\]\s*=\s*DIL\.useState\("([ABC])"\)\}\s*<box\b[^>]*>\s*<radio-group\b[^>]*value=\{choice\}[^>]*>([\s\S]*?)<\/radio-group>\s*<button\b[^\r\n]*>确定研究侧重点<\/button>\s*<\/box>/);
   if (focusSurvey) {
@@ -261,7 +311,7 @@ function renderMarkdown(source) {
     if (filter) return renderMarkdown(source.slice(0, filterStart)) + filter +
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
-  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<\/?(?:box|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
+  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
   if (!tags.test(source)) return renderPlainMarkdown(source);
   tags.lastIndex = 0;
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
@@ -282,6 +332,8 @@ function renderMarkdown(source) {
     if (match.index > offset && source.slice(offset, match.index).trim()) html += stack[stack.length - 1] === 'codeblock' ? escapeHTML(source.slice(offset, match.index).replace(/^\n|\n$/g, '')) : stack.length ? renderComponentText(source.slice(offset, match.index)) : renderPlainMarkdown(source.slice(offset, match.index));
     if (raw.startsWith('</')) {
       if (stack[stack.length - 1] === name) { stack.pop(); html += name === 'codeblock' ? '</code></pre>' : name === 'list' ? '</ol>' : name === 'list-item' ? '</li>' : '</div>'; }
+    } else if (name === 'svg') {
+      html += renderSharedDiagram(raw) || '<div class="component-caption">此示意图暂无法显示</div>';
     } else if (name === 'chart') {
       html += renderChart(raw);
     } else if (name === 'cite') {
@@ -304,9 +356,12 @@ function renderMarkdown(source) {
       stack.push(name);
     } else {
       const classes = [`component-${name}`];
+      if (name === 'card') classes.push('component-box');
       if (/\b(?:align|justify)="center"/.test(raw)) classes.push('component-center');
       if (/\bbackground="surface-secondary"/.test(raw)) classes.push('component-muted');
       if (/\bbackground="rgba\(42,110,190/.test(raw)) classes.push('component-blue');
+      if (name === 'box' && /\bbackground="#E5EEF9"/i.test(raw)) classes.push('component-mapping-fixed');
+      if (name === 'box' && /\bbackground="#FCEBD8"/i.test(raw)) classes.push('component-mapping-random');
       if (name === 'text' && /\bsize="xs"/.test(raw)) classes.push('component-small');
       if (name === 'text' && /\bcolor="secondary"/.test(raw)) classes.push('component-secondary');
       if (name === 'badge' && /\bcolor="success"/.test(raw)) classes.push('component-success');

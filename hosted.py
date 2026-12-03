@@ -2,6 +2,7 @@
 import base64
 import hmac
 import os
+import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -59,6 +60,9 @@ class HostedHandler(Handler):
         if urlsplit(self.path).path == '/healthz':
             self.send_response(200)
             self.send_header('Content-Length', '0')
+            revision = os.environ.get('RENDER_GIT_COMMIT', '')
+            if re.fullmatch(r'[0-9a-f]{40}', revision):
+                self.send_header('X-ChatSetting-Revision', revision)
             self.end_headers()
             return None
         return super().send_head()
