@@ -91,6 +91,21 @@ function renderPlainMarkdown(source) {
   const root = parsed.body.firstElementChild;
   const allowed = new Set(['P', 'BR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'PRE', 'CODE', 'STRONG', 'EM', 'DEL', 'HR', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'A', 'IMG']);
   for (const element of [...root.querySelectorAll('*')]) {
+    if ((element.tagName === 'BADGE' || element.tagName === 'TEXT') && element.closest('td, th')) {
+      const span = parsed.createElement('span');
+      const color = element.getAttribute('color');
+      if (element.tagName === 'BADGE') {
+        span.className = 'component-badge';
+        if (color === 'success' || color === 'info') span.classList.add('component-' + color);
+      } else {
+        if (color === 'warning') span.classList.add('component-warning');
+        if (color === 'secondary') span.classList.add('component-secondary');
+        if (element.getAttribute('weight') === 'medium') span.classList.add('component-medium');
+      }
+      span.textContent = element.textContent;
+      element.replaceWith(span);
+      continue;
+    }
     if (!allowed.has(element.tagName)) {
       element.replaceWith(parsed.createTextNode(element.textContent || ''));
       continue;
@@ -155,7 +170,89 @@ function renderPaperFilter(source) {
   } catch (_) { return null; }
 }
 
+function renderComponentText(source) {
+  const lines = source.replace(/^\n+|\n+$/g, '').split('\n');
+  const indents = lines.filter(line => line.trim()).map(line => line.match(/^ */)[0].length);
+  const indent = Math.min(...indents);
+  return renderPlainMarkdown(lines.map(line => line.slice(indent)).join('\n'));
+}
+
+function renderRanking(source) {
+  const data = source.match(/\{#each \[([\s\S]*?)\] as item,i\}/)?.[1];
+  if (!data) return null;
+  const items = [...data.matchAll(/\{n:"([^"]+)",name:"([^"]+)",tag:"([^"]+)",desc:"([^"]+)"\}/g)];
+  if (!items.length) return null;
+  return `<ol class="ranking-list">${items.map(([, number, name, tag, description]) => `<li><span class="ranking-number">${escapeHTML(number)}</span><div class="ranking-detail"><strong>${escapeHTML(name)}</strong><p>${escapeHTML(description)}</p></div><span class="ranking-tag">${escapeHTML(tag)}</span></li>`).join('')}</ol>`;
+}
+
+function renderSurvey(source) {
+  const defaults = Object.fromEntries([...source.matchAll(/\{@body const \[(\w+),\w+\] = DIL\.useState\("([^"]+)"\)\}/g)].map(([, key, value]) => [key, value]));
+  const groups = [...source.matchAll(/\*\*([^*]+)\*\*\s*<radio-group[^>]*value=\{(\w+)\}[^>]*>([\s\S]*?)<\/radio-group>/g)];
+  if (groups.length !== 4) return null;
+  const fields = groups.map(([, title, key, body]) => {
+    const options = [...body.matchAll(/<radio value="([^"]+)">([^<]+)<\/radio>/g)].map(([, value, label]) =>
+      `<label><input type="radio" name="survey-${escapeHTML(key)}" value="${escapeHTML(value)}"${defaults[key] === value ? ' checked' : ''}><span>${escapeHTML(label)}</span></label>`
+    ).join('');
+    return `<fieldset><legend>${escapeHTML(title)}</legend>${options}</fieldset>`;
+  }).join('');
+  return `<form class="research-survey">${fields}<button type="button" class="survey-submit">生成研究方案提问</button><textarea class="survey-prompt" readonly hidden aria-label="研究方案提问"></textarea></form>`;
+}
+
+function renderChecklist(title, json) {
+  let tasks;
+  try { tasks = JSON.parse(json); } catch (_) { return null; }
+  if (!Array.isArray(tasks) || !tasks.length || tasks.some(task => typeof task !== 'string')) return null;
+  const items = tasks.map(task => `<label><input type="checkbox"><span>${escapeHTML(task)}</span></label>`).join('');
+  return `<section class="review-checklist"><strong>${escapeHTML(title)}</strong><div class="checklist-summary"><span class="checklist-count" aria-live="polite">0/${tasks.length} 项完成</span><span class="checklist-percent" aria-hidden="true">0%</span></div><progress value="0" max="${tasks.length}" aria-label="清单完成进度"></progress>${items}</section>`;
+}
+
+function renderFocusSurvey(source, defaultChoice) {
+  const options = [...source.matchAll(/<radio value="([ABC])">\s*\*\*([^*\r\n]+)\*\*\s*([^<]+?)\s*<\/radio>/g)];
+  if (options.map(option => option[1]).join('') !== 'ABC') return null;
+  const fields = options.map(([, value, title, description]) =>
+    `<label><input type="radio" name="survey-choice" value="${value}"${value === defaultChoice ? ' checked' : ''}><span><strong>${escapeHTML(title)}</strong><span class="survey-description">${escapeHTML(description)}</span></span></label>`
+  ).join('');
+  return `<form class="research-survey focus-survey" aria-label="研究侧重点">${fields}<button type="button" class="survey-submit">确定研究侧重点</button><textarea class="survey-prompt" readonly hidden aria-label="研究方案提问"></textarea></form>`;
+}
+
+function bindChecklists(root) {
+  root.querySelectorAll('.review-checklist').forEach(checklist => {
+    const progress = checklist.querySelector('progress');
+    checklist.addEventListener('change', () => {
+      const completed = checklist.querySelectorAll('input:checked').length;
+      progress.value = completed;
+      checklist.querySelector('.checklist-count').textContent = `${completed}/${progress.max} 项完成`;
+      checklist.querySelector('.checklist-percent').textContent = `${Math.round(completed / progress.max * 100)}%`;
+    });
+  });
+}
+
 function renderMarkdown(source) {
+  const focusSurvey = source.match(/\{@body const \[choice,setChoice\]\s*=\s*DIL\.useState\("([ABC])"\)\}\s*<box\b[^>]*>\s*<radio-group\b[^>]*value=\{choice\}[^>]*>([\s\S]*?)<\/radio-group>\s*<button\b[^\r\n]*>确定研究侧重点<\/button>\s*<\/box>/);
+  if (focusSurvey) {
+    const rendered = renderFocusSurvey(focusSurvey[2], focusSurvey[1]);
+    if (rendered) return renderMarkdown(source.slice(0, focusSurvey.index)) + rendered +
+      renderMarkdown(source.slice(focusSurvey.index + focusSurvey[0].length));
+  }
+  const checklistPattern = /<box\b[^>]*>\s*\*\*([^*\r\n]+)\*\*\s*\{@body const (week\d+)\s*=\s*(\[[^\r\n]*\])\}\s*\{@body const \[done\d+,setDone\d+\]\s*=\s*DIL\.useState\(\[\]\)\}[\s\S]*?\{#each \2 as task,i\}\s*<checkbox[^\r\n]*\{task\}<\/checkbox>\s*\{\/each\}\s*<\/box>/g;
+  for (const checklist of source.matchAll(checklistPattern)) {
+    const rendered = renderChecklist(checklist[1], checklist[3]);
+    if (rendered) return renderMarkdown(source.slice(0, checklist.index)) + rendered +
+      renderMarkdown(source.slice(checklist.index + checklist[0].length));
+  }
+  const surveyStart = source.indexOf('{@body const [track,setTrack]');
+  if (surveyStart >= 0) {
+    const surveyEnd = source.indexOf('</box>', surveyStart);
+    if (surveyEnd >= 0) {
+      const survey = renderSurvey(source.slice(surveyStart, surveyEnd + 6));
+      if (survey) return renderMarkdown(source.slice(0, surveyStart)) + survey + renderMarkdown(source.slice(surveyEnd + 6));
+    }
+  }
+  const ranking = source.match(/<box\b[^>]*>\s*\{#each \[[\s\S]*?\{\/each\}\s*<\/box>/);
+  if (ranking) {
+    const rendered = renderRanking(ranking[0]);
+    if (rendered) return renderMarkdown(source.slice(0, ranking.index)) + rendered + renderMarkdown(source.slice(ranking.index + ranking[0].length));
+  }
   const filterStart = source.indexOf('{@body const tags=');
   if (filterStart >= 0) {
     const filterEnd = source.indexOf('\n## ', filterStart);
@@ -164,7 +261,7 @@ function renderMarkdown(source) {
     if (filter) return renderMarkdown(source.slice(0, filterStart)) + filter +
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
-  const tags = /<\/?(?:box|grid|grid-item|row|text|icon|Chart|Cite)\b[^>]*>/gi;
+  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<\/?(?:box|grid|grid-item|row|text|list|list-item|CodeBlock|badge|title|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
   if (!tags.test(source)) return renderPlainMarkdown(source);
   tags.lastIndex = 0;
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
@@ -172,31 +269,54 @@ function renderMarkdown(source) {
   let html = '';
   let offset = 0;
   for (const match of source.matchAll(tags)) {
-    if (match.index > offset && source.slice(offset, match.index).trim()) html += renderPlainMarkdown(source.slice(offset, match.index));
     const raw = match[0];
+    if (match[1]) continue;
     const name = raw.match(/^<\/?([\w-]+)/)[1].toLowerCase();
+    // Let Markdown parse a pipe-delimited table row as a unit.
+    if (name === 'badge' || name === 'text') {
+      const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
+      const lineEnd = source.indexOf('\n', match.index);
+      const line = source.slice(lineStart, lineEnd === -1 ? undefined : lineEnd).trim();
+      if (line.startsWith('|') && line.endsWith('|')) continue;
+    }
+    if (match.index > offset && source.slice(offset, match.index).trim()) html += stack[stack.length - 1] === 'codeblock' ? escapeHTML(source.slice(offset, match.index).replace(/^\n|\n$/g, '')) : stack.length ? renderComponentText(source.slice(offset, match.index)) : renderPlainMarkdown(source.slice(offset, match.index));
     if (raw.startsWith('</')) {
-      if (stack[stack.length - 1] === name) { stack.pop(); html += '</div>'; }
+      if (stack[stack.length - 1] === name) { stack.pop(); html += name === 'codeblock' ? '</code></pre>' : name === 'list' ? '</ol>' : name === 'list-item' ? '</li>' : '</div>'; }
     } else if (name === 'chart') {
       html += renderChart(raw);
     } else if (name === 'cite') {
       // Citation targets in shared content are internal IDs, not public links.
+    } else if (name === 'asyncimage') {
+      // Only a search query is shared, with no image URL to render.
     } else if (name === 'icon') {
       const icon = raw.match(/\bname="([\w-]+)"/)?.[1];
       html += `<span class="component-icon" aria-hidden="true">${icons[icon] || '•'}</span>`;
+    } else if (name === 'divider') {
+      html += '<hr class="component-divider">';
+    } else if (name === 'list') {
+      html += /\bmarker="number"/.test(raw) ? '<ol class="component-list">' : '<ul class="component-list">';
+      stack.push(name);
+    } else if (name === 'list-item') {
+      html += '<li class="component-list-item">';
+      stack.push(name);
+    } else if (name === 'codeblock') {
+      html += '<pre class="component-codeblock"><code>';
+      stack.push(name);
     } else {
       const classes = [`component-${name}`];
       if (/\b(?:align|justify)="center"/.test(raw)) classes.push('component-center');
       if (/\bbackground="surface-secondary"/.test(raw)) classes.push('component-muted');
       if (/\bbackground="rgba\(42,110,190/.test(raw)) classes.push('component-blue');
       if (name === 'text' && /\bsize="xs"/.test(raw)) classes.push('component-small');
+      if (name === 'text' && /\bcolor="secondary"/.test(raw)) classes.push('component-secondary');
+      if (name === 'badge' && /\bcolor="success"/.test(raw)) classes.push('component-success');
       html += `<div class="${classes.join(' ')}">`;
       stack.push(name);
     }
     offset = match.index + raw.length;
   }
-  if (offset < source.length && source.slice(offset).trim()) html += renderPlainMarkdown(source.slice(offset));
-  while (stack.length) { stack.pop(); html += '</div>'; }
+  if (offset < source.length && source.slice(offset).trim()) html += stack[stack.length - 1] === 'codeblock' ? escapeHTML(source.slice(offset).replace(/^\n|\n$/g, '')) : stack.length ? renderComponentText(source.slice(offset)) : renderPlainMarkdown(source.slice(offset));
+  while (stack.length) { const name = stack.pop(); html += name === 'codeblock' ? '</code></pre>' : name === 'list' ? '</ol>' : name === 'list-item' ? '</li>' : '</div>'; }
   return html;
 }
 
@@ -284,6 +404,20 @@ function render() {
     filter.querySelector('.paper-filter-clear').addEventListener('click', () => { selected.clear(); update(); });
     update();
   });
+  bindChecklists(document);
+  document.querySelectorAll('.research-survey').forEach(survey => survey.querySelector('.survey-submit').addEventListener('click', () => {
+    const output = survey.querySelector('.survey-prompt');
+    if (survey.classList.contains('focus-survey')) {
+      const title = survey.querySelector('input:checked + span strong').textContent;
+      output.value = `我希望研究成果更接近「${title}」。请基于这个选择进一步收敛我的 AI 生成图像检测课题，给出具体研究方案。`;
+    } else {
+      const choices = [...survey.querySelectorAll('fieldset')].map(group => `${group.querySelector('legend').textContent} ${group.querySelector('input:checked')?.nextElementSibling.textContent || ''}`);
+      output.value = `请根据我的选择制定具体的 AI 生成图像检测研究方案：\n${choices.join('\n')}\n请给出具体研究问题、创新点、基线论文、技术架构、实验设计、复现顺序和风险分析。`;
+    }
+    output.hidden = false;
+    output.focus();
+    output.select();
+  }));
   document.querySelectorAll('.fill-image').forEach(button => button.addEventListener('click', () => {
     pendingImage = {doc, turn, side: button.dataset.side, index: Number(button.dataset.index)};
     $('imageInput').click();
@@ -602,6 +736,13 @@ $('imageDialog').addEventListener('click', e => { if (e.target === $('imageDialo
 $('imageDialog').addEventListener('close', () => $('previewImage').removeAttribute('src'));
 $('fileInput').addEventListener('change', e => importFiles(e.target.files));
 $('search').addEventListener('input', renderList);
+const readingPane = document.querySelector('.main');
+const backToTop = $('backToTop');
+readingPane.addEventListener('scroll', () => { backToTop.hidden = readingPane.scrollTop <= 0; }, {passive: true});
+backToTop.addEventListener('click', () => {
+  readingPane.scrollTop = 0;
+  backToTop.hidden = true;
+});
 $('prev').addEventListener('click', () => { if (selected > 0) { docs[activeDoc].selected = --selected; render(); savePosition(); } });
 $('next').addEventListener('click', () => { if (selected < docs[activeDoc].turns.length - 1) { docs[activeDoc].selected = ++selected; render(); document.querySelector('.main').scrollTop = 0; savePosition(); } });
 document.addEventListener('keydown', e => {
