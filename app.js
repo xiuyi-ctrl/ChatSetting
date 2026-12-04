@@ -250,7 +250,24 @@ function renderPixelComparison(source) {
   return `<svg class="component-diagram component-pixel-comparison" viewBox="0 0 320 ${before ? 115 : 135}" role="img" aria-label="${before ? '映射前' : '映射后'}的像素值：${values.join('、')}">${swatches}${baseline}<polyline points="${points.join(' ')}" fill="none" stroke="${color}" stroke-width="2.5"/>${dots}</svg>`;
 }
 
+function renderDenoiseDiagram() {
+  const beach = '<rect width="66" height="49" rx="2" fill="#afd7ed"/><path d="M0 22H66V49H0Z" fill="#518c9e"/><path d="M0 40 Q34 29 66 33 V49H0Z" fill="#d9c099"/><path d="M0 39 Q34 27 66 32" fill="none" stroke="#f6f4e5" stroke-width="2"/><path d="M44 22L53 17L60 19L66 18V23Z" fill="#435f4e"/>';
+  const panels = ['低', '中', '高'].map((label, k) => {
+    const noise = Array.from({length: 75 + k * 65}, (_, j) => {
+      const size = (1 + k * .7).toFixed(1);
+      return `<rect x="${((j * 37.31) % 65).toFixed(2)}" y="${((j * 19.77) % 48).toFixed(2)}" width="${size}" height="${size}" fill="${j % 2 ? '#eaf0f7' : '#233d58'}" opacity="${(.25 + k * .16).toFixed(2)}"/>`;
+    }).join('');
+    const residual = Array.from({length: 15 + k * 14}, (_, j) =>
+      `<rect x="${((j * 17.31) % 65).toFixed(2)}" y="${((j * 13.77) % 48).toFixed(2)}" width="1.2" height="1.2" fill="#4b6472" opacity=".25"/>`
+    ).join('');
+    return `<g transform="translate(${12 + k * 125},99)">${beach}${noise}<text x="33" y="64">${label}强度噪声</text><path d="M33 70V85L29 80M33 85L37 80" stroke="currentColor" fill="none"/><g transform="translate(0,91)">${beach}${residual}</g><text x="33" y="154">重建图像 ${k + 1}</text></g>`;
+  }).join('');
+  return `<svg class="component-diagram denoise-diagram" viewBox="0 0 340 260" role="img" aria-label="原始图像经三种强度加噪再分别去噪重建的流程图"><g font-size="11" fill="currentColor" text-anchor="middle"><g transform="translate(137,3)">${beach}</g><text x="170" y="65">原始图像</text><path d="M170 73V82 M45 92V82H295V92 M170 82V92" stroke="currentColor" fill="none" opacity=".6"/>${panels}</g></svg>`;
+}
+
 function renderSharedDiagram(source) {
+  if (source.includes('viewBox="0 0 340 240"') && source.includes('id="beach"') &&
+      source.includes('length:75+k*65') && source.includes('高强度噪声')) return renderDenoiseDiagram();
   if (/viewBox="0 0 300 95"/.test(source) && source.includes('n*155+15') &&
       source.includes('真实图像') && source.includes('AI 生成图像')) {
     const landscape = '<rect width="115" height="65" rx="4" fill="#b2d4e5"/><circle cx="88" cy="15" r="9" fill="#f2d28b"/><path d="M0 56 L30 18 L59 46 L82 26 L115 55 V65 H0Z" fill="#63897a"/><path d="M0 57 Q40 44 75 56 T115 52 V65 H0Z" fill="#365e4e"/>';
@@ -327,14 +344,15 @@ function renderBarRow(label, value, width, highlighted) {
   return `<li${highlighted ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(label)}</span><span>${value}</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${width}%"></span></div></li>`;
 }
 
-function renderMetricCard(title, data) {
+function renderMetricCard(title, data, digits = 1, caption = '') {
   const items = parseMetricItems(data, 100);
   if (!items) return null;
   const bars = items.map(({name, value}, index) =>
-    renderBarRow(name, value.toFixed(1) + '%', value, title ? value > 97 : index === 0)
+    renderBarRow(name, value.toFixed(digits) + '%', value, digits === 2 || !title ? index === 0 : value > 97)
   ).join('');
   const heading = title ? `<strong>${escapeHTML(title.trim())}</strong>` : '';
-  return `<div class="component-chart metric-card">${heading}<ul>${bars}</ul></div>`;
+  const note = caption ? `<small>${escapeHTML(caption.trim())}</small>` : '';
+  return `<div class="component-chart metric-card">${heading}${note}<ul>${bars}</ul></div>`;
 }
 
 function renderRatingCard(data) {
@@ -532,7 +550,80 @@ function renderNumberSequence(sequence, template) {
   ).join('')}</ol>`;
 }
 
+const gmmComponents = [[27, 9, .48], [52, 8, .32], [70, 6, .20]];
+const gmmThreshold = .09;
+const gmmDensity = (x, [mean, spread, weight]) => weight * Math.exp(-.5 * ((x - mean) / spread) ** 2);
+const gmmMixture = x => gmmComponents.reduce((sum, component) => sum + gmmDensity(x, component), 0);
+const gmmX = x => (24 + x * 2.92).toFixed(2);
+const gmmY = score => (152 - score * 220).toFixed(2);
+
+function renderGmmDemo(initial, caption) {
+  const path = density => Array.from({length: 101}, (_, x) => `${x ? 'L' : 'M'}${gmmX(x)},${gmmY(density(x))}`).join(' ');
+  const components = gmmComponents.map(component =>
+    `<path d="${path(x => gmmDensity(x, component))}" stroke="#6496c8" stroke-dasharray="4 3" opacity=".6" fill="none"/>`
+  ).join('');
+  const mixture = path(gmmMixture);
+  const thresholdY = gmmY(gmmThreshold);
+  return `<section class="component-box pixel-calculator gmm-demo">
+    <strong>GMM 异常检测原理</strong>
+    <svg class="component-diagram gmm-diagram" viewBox="0 0 340 184" role="img" aria-label="三个高斯分量、混合概率密度与示例阈值">
+      <path d="M24 17V152H321" stroke="currentColor" opacity=".5" fill="none"/>${components}
+      <path d="${mixture} L316 152 L24 152 Z" fill="#3984cd" fill-opacity=".09"/>
+      <path d="${mixture}" stroke="#3984cd" stroke-width="2.5" fill="none"/>
+      <path d="M24 ${thresholdY}H316" stroke="#d97706" stroke-dasharray="5 4"/>
+      <text x="315" y="${Number(thresholdY) - 5}" fill="#965113" font-size="10" text-anchor="end">示例阈值</text>
+      <line y2="152" stroke="currentColor" stroke-dasharray="3 3"/>
+      <circle r="5" stroke="white" stroke-width="1.5"/>
+      <text x="170" y="174" font-size="11" fill="currentColor" text-anchor="middle">图像特征（简化为一维）</text>
+      <text x="18" y="12" font-size="10" fill="currentColor">概率密度</text>
+    </svg>
+    <label><span class="pixel-calculator-label">移动待检测图像特征 <strong data-gmm="position">${initial}</strong></span><input type="range" min="0" max="100" step="1" value="${initial}"></label>
+    <dl class="gmm-results"><div><dt>示意密度分数</dt><dd data-gmm="score"></dd></div><div><dt>检测结果</dt><dd data-gmm="result"></dd></div></dl>
+    <div class="component-caption"><p>${escapeHTML(caption.trim())}</p></div>
+  </section>`;
+}
+
+function bindGmmDemos(root) {
+  root.querySelectorAll('.gmm-demo').forEach(demo => {
+    const slider = demo.querySelector('input');
+    const line = demo.querySelector('line');
+    const point = demo.querySelector('circle');
+    const positionOutput = demo.querySelector('[data-gmm="position"]');
+    const scoreOutput = demo.querySelector('[data-gmm="score"]');
+    const resultOutput = demo.querySelector('[data-gmm="result"]');
+    const update = () => {
+      const position = slider.valueAsNumber;
+      const score = gmmMixture(position);
+      const real = score >= gmmThreshold;
+      positionOutput.textContent = position;
+      scoreOutput.textContent = score.toFixed(3);
+      resultOutput.textContent = real ? '真实图像' : 'AI 生成图像';
+      resultOutput.classList.toggle('gmm-anomaly', !real);
+      line.setAttribute('x1', gmmX(position));
+      line.setAttribute('x2', gmmX(position));
+      line.setAttribute('y1', gmmY(score));
+      point.setAttribute('cx', gmmX(position));
+      point.setAttribute('cy', gmmY(score));
+      point.setAttribute('fill', real ? '#16a34a' : '#dc2626');
+    };
+    slider.addEventListener('input', update);
+    update();
+  });
+}
+
+function renderFeatureVector(data) {
+  const values = data.split(',').map(Number);
+  const swatches = values.map(value => `<span title="${value}" style="background:rgba(65,130,190,${value})"></span>`).join('');
+  return `<div class="feature-vector" role="img" aria-label="特征值：${values.join('、')}">${swatches}</div>`;
+}
+
 function renderMarkdown(source) {
+  const gmm = source.match(/\{@body const \[pos,setPos\]=DIL\.useState\((\d{1,3})\)\}\s*\{@body const mix=[^\r\n]*\}\s*\{@body const px=[^\r\n]*\}\s*\{@body const py=[^\r\n]*\}\s*<card\b[^>]*>\s*<title\b[^>]*>GMM 异常检测原理<\/title>(?:(?!<\/card>)[\s\S])*?<caption>(交互式原理示例，[^<]+)<\/caption>\s*<\/card>/);
+  if (gmm && Number(gmm[1]) <= 100 && gmm[0].includes('[[27,9,.48],[52,8,.32],[70,6,.20]]') &&
+      gmm[0].includes('mix(pos)>=.09') && gmm[0].includes('<slider min={0} max={100} step={1} value={pos}')) {
+    return renderMarkdown(source.slice(0, gmm.index)) + renderGmmDemo(Number(gmm[1]), gmm[2]) +
+      renderMarkdown(source.slice(gmm.index + gmm[0].length));
+  }
   const moduleBars = source.match(/<box\b[^>]*>\s*\{#each \[([^\r\n]+)\] as item,i\}\s*<box gap=\{1\}>\s*<row>\s*<text weight=\{i===0\?"medium":"normal"\}>\{item\.name\}<\/text>\s*<spacer\/>\s*\*\*\{item\.v\.toFixed\(1\)\}%\*\*(?:(?!\{\/each\})[\s\S])*?\{\/each\}\s*<\/box>/);
   if (moduleBars && moduleBars[0].includes('width={`${item.v}%`}')) {
     const chart = renderMetricCard('', moduleBars[1]);
@@ -611,10 +702,11 @@ function renderMarkdown(source) {
     if (chart) return renderMarkdown(source.slice(0, match.index)) + chart +
       renderMarkdown(source.slice(match.index + match[0].length));
   }
-  const metrics = /<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*\{#each \[([^\r\n]+)\] as d\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/g;
+  const metrics = /<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*(?:<caption>([^<]+)<\/caption>\s*)?\{#each \[([^\r\n]+)\] as d\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/g;
   for (const match of source.matchAll(metrics)) {
-    if (!match[0].includes('d.v.toFixed(1)') || !match[0].includes('width=')) continue;
-    const chart = renderMetricCard(match[1], match[2]);
+    const precision = match[0].match(/d\.v\.toFixed\(([12])\)/)?.[1];
+    if (!precision || !match[0].includes('width=')) continue;
+    const chart = renderMetricCard(match[1], match[3], Number(precision), match[2]);
     if (chart) return renderMarkdown(source.slice(0, match.index)) + chart +
       renderMarkdown(source.slice(match.index + match[0].length));
   }
@@ -656,7 +748,7 @@ function renderMarkdown(source) {
     if (filter) return renderMarkdown(source.slice(0, filterStart)) + filter +
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
-  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<row gap=\{1\}>\s*\{#each \[(?<pixelNumbers>-?\d{1,6}(?:,\s*-?\d{1,6}){1,15})\] as v\}\s*<box flex=\{1\} background="surface-secondary"[^>]*>\s*(?:\*\*\{v\}\*\*|<title\b[^>]*>\{v\}<\/title>)\s*<\/box>\s*\{\/each\}\s*<\/row>|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
+  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<row gap=\{1\}>\s*\{#each \[(?<pixelNumbers>-?\d{1,6}(?:,\s*-?\d{1,6}){1,15})\] as v\}\s*<box flex=\{1\} background="surface-secondary"[^>]*>\s*(?:\*\*\{v\}\*\*|<title\b[^>]*>\{v\}<\/title>)\s*<\/box>\s*\{\/each\}\s*<\/row>|<row justify="center" gap=\{1\}>\s*\{#each \[(?<featureValues>0\.\d(?:,\s*0\.\d){11})\] as v\}\s*<box width="14px" height="25px" radius="sm" background=\{\x60rgba\(65,130,190,\$\{v\}\)\x60\}\/>\s*\{\/each\}\s*<\/row>|(?<reconstructionLabels><grid columns=\{3\} gap=\{1\}>\s*\{#each \["重建图像 1","重建图像 2","重建图像 3"\] as s\}<grid-item><text size="xs" textAlign="center">\{s\}<\/text><\/grid-item>\{\/each\}\s*<\/grid>)|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
   if (!tags.test(source)) return renderPlainMarkdown(source);
   tags.lastIndex = 0;
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
@@ -677,6 +769,12 @@ function renderMarkdown(source) {
     if (match.index > offset && source.slice(offset, match.index).trim()) html += stack[stack.length - 1] === 'codeblock' ? escapeHTML(source.slice(offset, match.index).replace(/^\n|\n$/g, '')) : stack.length ? renderComponentText(source.slice(offset, match.index)) : renderPlainMarkdown(source.slice(offset, match.index));
     if (match.groups.pixelNumbers) {
       html += renderNumberSequence(match.groups.pixelNumbers, raw);
+    } else if (match.groups.featureValues) {
+      html += renderFeatureVector(match.groups.featureValues);
+    } else if (match.groups.reconstructionLabels) {
+      if (!/viewBox="0 0 340 240"/.test(source.slice(0, match.index).split('<svg').pop())) {
+        html += '<p class="component-caption">重建图像 1 · 重建图像 2 · 重建图像 3</p>';
+      }
     } else if (raw.startsWith('</')) {
       if (stack[stack.length - 1] === name) { stack.pop(); html += name === 'codeblock' ? '</code></pre>' : name === 'list' ? '</ol>' : name === 'list-item' ? '</li>' : '</div>'; }
     } else if (name === 'svg') {
@@ -878,6 +976,7 @@ function render() {
   bindChecklists(document);
   bindPixelCalculators(document);
   bindLowBitDemos(document);
+  bindGmmDemos(document);
   document.querySelectorAll('.research-survey').forEach(survey => survey.querySelector('.survey-submit').addEventListener('click', () => {
     const output = survey.querySelector('.survey-prompt');
     if (survey.classList.contains('focus-survey')) {
