@@ -44,8 +44,6 @@ class TemplateRenderingTest(unittest.TestCase):
 
 ## Following heading
 """
-        script = (ROOT / 'app.js').read_text(encoding='utf-8')
-        renderer = script[script.index('function escapeHTML'):script.index('const numberedSection')]
         assertions = r"""
 try {
   document.body.innerHTML = '<div class="markdown">' + renderMarkdown(sample) + '</div>';
@@ -63,6 +61,49 @@ try {
   document.body.dataset.error = error.message;
 }
 """
+        self.assert_rendering(sample, assertions)
+
+    def test_likelihood_slider_accepts_renamed_binding(self):
+        sample = """
+{@body const [position,move]=DIL.useState(6)}
+{@body const likelihood=Math.exp(-.5*(position-5)**2)/Math.sqrt(2*Math.PI)}
+<card>
+  <title>似然演示</title>
+  <row align="center"><label>特征值</label><spacer/><text>{position.toFixed(1)}</text></row>
+  <slider min={0} max={10} step={0.1} value={position} onChange={move}/>
+  <caption>对数似然值</caption>
+  <text>{Math.log(likelihood)>=-4?"真实图像":"AI 生成图像"}</text>
+  <caption>演示说明。</caption>
+</card>
+
+## Following heading
+"""
+        assertions = r"""
+try {
+  document.body.innerHTML = renderMarkdown(sample);
+  bindLikelihoodDemos(document);
+  const demo = document.querySelector('.likelihood-demo');
+  const slider = demo.querySelector('input');
+  const score = demo.querySelector('[data-likelihood="score"]');
+  const result = demo.querySelector('[data-likelihood="result"]');
+  const point = demo.querySelector('circle');
+  if (score.textContent !== '-1.419' || point.getAttribute('cx') !== '202.00' ||
+      result.classList.contains('gmm-anomaly')) throw Error('default state');
+  slider.value = 10;
+  slider.dispatchEvent(new Event('input'));
+  if (score.textContent !== '-13.419' || point.getAttribute('cx') !== '322.00' ||
+      !result.classList.contains('gmm-anomaly')) throw Error('slider update');
+  if (demo.nextElementSibling.textContent !== 'Following heading') throw Error('card boundary');
+  document.body.dataset.result = 'pass';
+} catch (error) {
+  document.body.dataset.error = error.message;
+}
+"""
+        self.assert_rendering(sample, assertions)
+
+    def assert_rendering(self, sample, assertions):
+        script = (ROOT / 'app.js').read_text(encoding='utf-8')
+        renderer = script[script.index('function escapeHTML'):script.index('const numberedSection')]
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
             path = Path(directory)
             shutil.copyfile(ROOT / 'assets' / 'marked.umd.js', path / 'marked.js')

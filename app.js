@@ -700,7 +700,134 @@ function renderFeatureVector(data) {
   return `<div class="feature-vector" role="img" aria-label="特征值：${values.join('、')}">${swatches}</div>`;
 }
 
+function readLikelihoodModel(template, declarations) {
+  const sliders = [...template.matchAll(/<label>([^<]+)<\/label>[^\r\n]*<\/row>\s*<slider min=\{(-?[\d.]+)\} max=\{(-?[\d.]+)\} step=\{([\d.]+)\} value=\{(\w+)\} onChange=\{\w+\}\/>/g)];
+  if (sliders.length < 1 || sliders.length > 2) return null;
+  const defaults = Object.fromEntries([...declarations.matchAll(/\[(\w+),\w+\]\s*=\s*DIL\.useState\((-?[\d.]+)\)/g)].map(([, name, value]) => [name, Number(value)]));
+  const controls = sliders.map(([, label, min, max, step, key]) => ({
+    label, min: Number(min), max: Number(max), step: Number(step), value: defaults[key]
+  }));
+  if (controls.some(({min, max, step, value}) => ![min, max, step, value].every(Number.isFinite) ||
+      max <= min || step <= 0 || value < min || value > max)) return null;
+  const threshold = Number(template.match(/>=(-?(?:\d+(?:\.\d+)?|\.\d+))\?/)?.[1]);
+  if (!Number.isFinite(threshold)) return null;
+  const body = declarations.replace(/\s+/g, '');
+  const gaussian = body.match(/Math\.exp\(-\.5\*\(\w+-([\d.]+)\)\*\*2\)\/Math\.sqrt\(2\*Math\.PI\)/);
+  if (controls.length === 1 && gaussian && Number.isFinite(Number(gaussian[1])) && template.includes('对数似然值')) {
+    return {controls, threshold, mean: Number(gaussian[1])};
+  }
+  const gaussian2d = /([\d.]+)\/\(2\*Math\.PI\*[\d.]+\*[\d.]+\)\*Math\.exp\(-\.5\*\(\(\(\w+-([\d.]+)\)\/([\d.]+)\)\*\*2\+\(\(\w+-([\d.]+)\)\/([\d.]+)\)\*\*2\)\)/g;
+  const components = [...body.matchAll(gaussian2d)].map(match => match.slice(1).map(Number));
+  if (controls.length === 2 && components.length && components.length <= 6 && template.includes('对数似然分数') &&
+      components.every(([weight, x, sx, y, sy]) => [weight, x, sx, y, sy].every(Number.isFinite) && weight > 0 && sx > 0 && sy > 0)) {
+    const examples = [...template.matchAll(/<circle cx="([\d.]+)" cy="([\d.]+)"[^>]*\/>\s*<text\b[^>]*>([A-Z])<\/text>/g)]
+      .map(([, cx, cy, label]) => ({cx: Number(cx), cy: Number(cy), label}))
+      .filter(({cx, cy}) => Number.isFinite(cx) && Number.isFinite(cy) && cx <= 340 && cy <= 265);
+    return {controls, threshold, components, examples};
+  }
+  return null;
+}
+
+function likelihoodPosition(model, x, y = 0) {
+  const [first, second] = model.controls;
+  const px = (model.components ? 38 : 22) + ((x - first.min) / (first.max - first.min)) * (model.components ? 270 : 300);
+  const py = second ? 228 - (y - second.min) / (second.max - second.min) * 207 :
+    140 - 120 * Math.exp(-.5 * (x - model.mean) ** 2);
+  return [px, py].map(value => value.toFixed(2));
+}
+
+function likelihoodPlot(model) {
+  const {controls, components} = model;
+  const [first] = controls;
+  if (!components) {
+    const path = Array.from({length: 201}, (_, i) =>
+      likelihoodPosition(model, first.min + (first.max - first.min) * i / 200).join(',')
+    ).join(' ');
+    const labels = [first.min, model.mean, first.max].map(value =>
+      `<text x="${likelihoodPosition(model, value)[0]}" y="156" text-anchor="middle">${value}</text>`
+    ).join('');
+    return `<svg class="component-diagram gmm-diagram" viewBox="0 0 340 168" role="img" aria-label="真实图像特征的似然曲线"><path d="M22 10V140H322" fill="none" stroke="currentColor" opacity=".4"/><polyline points="${path}" fill="none" stroke="#3984cd" stroke-width="2.5"/><g font-size="10" fill="currentColor">${labels}</g><line y2="140" stroke="currentColor" stroke-dasharray="4 3"/><circle r="5"/></svg>`;
+  }
+  const second = controls[1];
+  const marks = [2, 4, 6, 8].map(value => {
+    const [x, y] = likelihoodPosition(model, value, value);
+    const xTick = value >= first.min && value <= first.max ?
+      `<path d="M${x} 12V228" opacity=".08" stroke="currentColor"/><text x="${x}" y="243" text-anchor="middle">${value}</text>` : '';
+    const yTick = value >= second.min && value <= second.max ?
+      `<path d="M38 ${y}H320" opacity=".08" stroke="currentColor"/><text x="30" y="${Number(y) + 4}" text-anchor="end">${value}</text>` : '';
+    return xTick + yTick;
+  }).join('');
+  const clusters = components.map(([, x, sx, y, sy]) => {
+    const [cx, cy] = likelihoodPosition(model, x, y);
+    return [3, 2, 1].map(r => `<ellipse cx="${cx}" cy="${cy}" rx="${(270 * sx * r / (first.max - first.min)).toFixed(2)}" ry="${(207 * sy * r / (second.max - second.min)).toFixed(2)}" fill="#3984cd" fill-opacity=".07" stroke="#3984cd" stroke-opacity=".55"/>`).join('');
+  }).join('');
+  const examples = model.examples.map(({cx, cy, label}) =>
+    `<circle cx="${cx}" cy="${cy}" r="5" fill="#168558"/><text x="${cx + 7}" y="${cy - 6}" fill="currentColor">${label}</text>`
+  ).join('');
+  return `<svg class="component-diagram gmm-diagram" viewBox="0 0 340 265" role="img" aria-label="真实图像特征分布与待检测图像 C"><g fill="currentColor" font-size="10">${marks}</g><path d="M38 12V228H320" stroke="currentColor" fill="none"/>${clusters}<g font-size="12">${examples}<text x="175" y="259" text-anchor="middle" fill="currentColor">特征 f₁</text><text x="12" y="16" fill="currentColor">f₂</text></g><circle class="likelihood-point" r="6" stroke="white"/><text class="likelihood-point-label" font-size="12" font-weight="bold">C</text></svg>`;
+}
+
+function renderLikelihoodDemo(title, model, caption) {
+  const sliders = model.controls.map(({label, min, max, step, value}) =>
+    `<label><span class="pixel-calculator-label">${escapeHTML(label)} <strong data-likelihood="position">${value.toFixed(1)}</strong></span><input type="range" min="${min}" max="${max}" step="${step}" value="${value}"></label>`
+  ).join('');
+  const density = model.components ? '' : '<div><dt>似然值</dt><dd data-likelihood="density"></dd></div>';
+  return `<section class="component-box pixel-calculator likelihood-demo" data-likelihood-model="${escapeHTML(JSON.stringify(model))}"><strong>${escapeHTML(title)}</strong>${likelihoodPlot(model)}<div class="likelihood-sliders">${sliders}</div><dl class="gmm-results">${density}<div><dt>对数似然${model.components ? '分数' : '值'}</dt><dd data-likelihood="score"></dd></div><div><dt>示例检测结果（阈值 ${model.threshold}）</dt><dd data-likelihood="result"></dd></div></dl><div class="component-caption"><p>${escapeHTML(caption)}</p></div></section>`;
+}
+
+function bindLikelihoodDemos(root) {
+  root.querySelectorAll('.likelihood-demo').forEach(demo => {
+    const model = JSON.parse(demo.dataset.likelihoodModel);
+    const sliders = [...demo.querySelectorAll('input')];
+    const positions = demo.querySelectorAll('[data-likelihood="position"]');
+    const scoreOutput = demo.querySelector('[data-likelihood="score"]');
+    const densityOutput = demo.querySelector('[data-likelihood="density"]');
+    const resultOutput = demo.querySelector('[data-likelihood="result"]');
+    const point = demo.querySelector('.likelihood-point') || demo.querySelector('circle');
+    const label = demo.querySelector('.likelihood-point-label');
+    const line = demo.querySelector('line');
+    const update = () => {
+      const [x, y] = sliders.map((slider, i) => {
+        positions[i].textContent = slider.valueAsNumber.toFixed(1);
+        return slider.valueAsNumber;
+      });
+      const density = model.components ? model.components.reduce((sum, [weight, mx, sx, my, sy]) =>
+        sum + weight / (2 * Math.PI * sx * sy) * Math.exp(-.5 * (((x - mx) / sx) ** 2 + ((y - my) / sy) ** 2)), 0) :
+        Math.exp(-.5 * (x - model.mean) ** 2) / Math.sqrt(2 * Math.PI);
+      const score = Math.log(density);
+      const isReal = score >= model.threshold;
+      const color = isReal ? '#168558' : '#dc2626';
+      if (densityOutput) densityOutput.textContent = density.toFixed(7);
+      scoreOutput.textContent = score.toFixed(model.components ? 2 : 3);
+      resultOutput.textContent = isReal ? '真实图像' : 'AI 生成图像';
+      resultOutput.classList.toggle('gmm-anomaly', !isReal);
+      const [px, py] = likelihoodPosition(model, x, y);
+      point.setAttribute('cx', px);
+      point.setAttribute('cy', py);
+      point.setAttribute('fill', color);
+      if (line) {
+        line.setAttribute('x1', px);
+        line.setAttribute('x2', px);
+        line.setAttribute('y1', py);
+      }
+      if (label) {
+        label.setAttribute('x', Number(px) - 9);
+        label.setAttribute('y', Number(py) - 10);
+        label.setAttribute('fill', color);
+      }
+    };
+    sliders.forEach(slider => slider.addEventListener('input', update));
+    update();
+  });
+}
+
 function renderMarkdown(source) {
+  const likelihoods = /((?:^[ \t]*\{@body[^\r\n]*\}\s*)+)<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>((?:(?!<\/card>)[\s\S])*?)<caption>([^<]+)<\/caption>\s*<\/card>/gm;
+  for (const match of source.matchAll(likelihoods)) {
+    const model = readLikelihoodModel(match[3], match[1]);
+    if (model) return renderMarkdown(source.slice(0, match.index)) + renderLikelihoodDemo(match[2], model, match[4]) +
+      renderMarkdown(source.slice(match.index + match[0].length));
+  }
   const classification = source.match(/<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*\{#each \[([\d., \t]+)\] as p,i\}((?:(?!<\/card>)[\s\S])*?)\{\/each\}((?:(?!<\/card>)[\s\S])*?)<\/card>/);
   if (classification && classification[3].includes('Math.round(p*100)') &&
       classification[3].includes('真实类别') && classification[3].includes('预测类别')) {
@@ -840,7 +967,7 @@ function renderMarkdown(source) {
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
   const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<row gap=\{1\}>\s*\{#each \[(?<pixelNumbers>-?\d{1,6}(?:,\s*-?\d{1,6}){1,15})\] as v\}\s*<box flex=\{1\} background="surface-secondary"[^>]*>\s*(?:\*\*\{v\}\*\*|<title\b[^>]*>\{v\}<\/title>)\s*<\/box>\s*\{\/each\}\s*<\/row>|<row justify="center" gap=\{1\}>\s*\{#each \[(?<featureValues>0\.\d(?:,\s*0\.\d){11})\] as v\}\s*<box width="14px" height="25px" radius="sm" background=\{\x60rgba\(65,130,190,\$\{v\}\)\x60\}\/>\s*\{\/each\}\s*<\/row>|(?<reconstructionLabels><grid columns=\{3\} gap=\{1\}>\s*\{#each \["重建图像 1","重建图像 2","重建图像 3"\] as s\}<grid-item><text size="xs" textAlign="center">\{s\}<\/text><\/grid-item>\{\/each\}\s*<\/grid>)|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
-  const templateTags = /(?<templateEach>\{#each[ \t]+[^\r\n]*?[ \t]+as[ \t]+\w+(?:,\s*\w+)?\})|(?<templateIf>\{#if[ \t]+[^\r\n}]+\})/;
+  const templateTags = /(?<templateEach>\{#each[ \t]+[^\r\n]*?[ \t]+as[ \t]+\w+(?:,\s*\w+)?\})|(?<templateIf>\{#if[ \t]+[^\r\n}]+\})|(?:\{@body[^\r\n]*\}\s*)+<card\b[^>]*>\s*<title\b[^>]*>(?<sliderFallbackTitle>[^<]+)<\/title>(?:(?!<\/card>)[\s\S])*?<slider\b(?:(?!<\/card>)[\s\S])*?<\/card>/;
   const tokens = new RegExp(tags.source + '|' + templateTags.source, tags.flags);
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
   const stack = [];
@@ -868,6 +995,10 @@ function renderMarkdown(source) {
         offset = tokens.lastIndex = boundary.end;
         continue;
       }
+    } else if (match.groups.sliderFallbackTitle) {
+      const captions = [...raw.matchAll(/<caption>([^<{}]+)<\/caption>/g)];
+      const summary = captions.at(-1)?.[1]?.trim();
+      html += `<div class="component-box"><strong>${escapeHTML(match.groups.sliderFallbackTitle.trim())}</strong><p class="template-note">此交互组件暂无法运行。</p>${summary ? `<p>${escapeHTML(summary)}</p>` : ''}</div>`;
     } else if (match.groups.pixelNumbers) {
       html += renderNumberSequence(match.groups.pixelNumbers, raw);
     } else if (match.groups.featureValues) {
@@ -1079,6 +1210,7 @@ function render() {
   bindPixelCalculators(document);
   bindLowBitDemos(document);
   bindGmmDemos(document);
+  bindLikelihoodDemos(document);
   document.querySelectorAll('.research-survey').forEach(survey => survey.querySelector('.survey-submit').addEventListener('click', () => {
     const output = survey.querySelector('.survey-prompt');
     if (survey.classList.contains('focus-survey')) {
