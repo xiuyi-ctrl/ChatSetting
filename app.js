@@ -277,29 +277,36 @@ function renderSharedDiagram(source) {
   return renderPixelComparison(source);
 }
 
+function renderArtifactGrid(light, dark, label) {
+  const cells = Array.from({length: 64}, (_, i) => {
+    const row = Math.floor(i / 8);
+    const column = i % 8;
+    const fill = (row + column) % 2 ? dark : light;
+    return `<rect x="${column * 18}" y="${row * 18}" width="18" height="18" fill="${fill}"/>`;
+  }).join('');
+  return `<svg class="artifact-grid" viewBox="0 0 144 144" role="img" aria-label="${label}">${cells}</svg><p>${label}</p>`;
+}
+
 function renderArtifactExample(source) {
   const pattern = /<card\b[^>]*>\s*<grid\b[^>]*>\s*\{#each \[0,1\] as n\}\s*<grid-item>[\s\S]*?<\/grid-item>\s*\{\/each\}\s*<\/grid>\s*<caption>([^<]+)<\/caption>\s*<\/card>/g;
   for (const match of source.matchAll(pattern)) {
     const template = match[0];
-    if (!template.includes('100+(i+Math.floor(i/8))%2') ||
-        !template.includes('"#8f8f8f":"#f3f3f3"') ||
-        !template.includes('棋盘格异常更加明显')) continue;
-
-    const grid = (generated, mapped, label) => {
-      const cells = Array.from({length: 64}, (_, i) => {
-        const row = Math.floor(i / 8);
-        const column = i % 8;
-        const alternate = generated && (row + column) % 2;
-        const fill = mapped ? (alternate ? '#f3f3f3' : '#8f8f8f') : (alternate ? '#656565' : '#646464');
-        return `<rect x="${column * 18}" y="${row * 18}" width="18" height="18" fill="${fill}"/>`;
+    let columns;
+    if (template.includes('100+(i+Math.floor(i/8))%2') &&
+        template.includes('"#8f8f8f":"#f3f3f3"') && template.includes('棋盘格异常更加明显')) {
+      columns = [false, true].map(generated => {
+        const before = renderArtifactGrid('#646464', generated ? '#656565' : '#646464', generated ? '存在微弱周期性异常' : '像素值相同');
+        const after = renderArtifactGrid('#8f8f8f', generated ? '#f3f3f3' : '#8f8f8f', generated ? '棋盘格异常更加明显' : '仍然保持均匀');
+        return `<div class="artifact-column"><strong>${generated ? 'AI 生成图像' : '真实图像'}</strong>${before}<span class="artifact-step">↓ 像素级映射 ↓</span>${after}</div>`;
       }).join('');
-      return `<svg class="artifact-grid" viewBox="0 0 144 144" role="img" aria-label="${label}">${cells}</svg><p>${label}</p>`;
-    };
-    const columns = [false, true].map(generated => {
-      const before = grid(generated, false, generated ? '存在微弱周期性异常' : '像素值相同');
-      const after = grid(generated, true, generated ? '棋盘格异常更加明显' : '仍然保持均匀');
-      return `<div class="artifact-column"><strong>${generated ? 'AI 生成图像' : '真实图像'}</strong>${before}<span class="artifact-step">↓ 像素级映射 ↓</span>${after}</div>`;
-    }).join('');
+    } else if (template.includes('"原始生成图像":"非单调映射后"') &&
+               template.includes('"#656565":"#eaeaea"') && template.includes('"#666666":"#454545"')) {
+      const before = renderArtifactGrid('#656565', '#666666', '101、102 交替排列，差异微弱');
+      const after = renderArtifactGrid('#eaeaea', '#454545', '1.16、-0.40 交替排列，差异明显');
+      columns = `<div class="artifact-column"><strong>原始生成图像</strong>${before}</div><div class="artifact-column"><strong>非单调映射后</strong>${after}</div>`;
+    } else {
+      continue;
+    }
     const html = `<figure class="component-box artifact-example"><div class="artifact-columns">${columns}</div><figcaption>${escapeHTML(match[1].trim())}</figcaption></figure>`;
     return {start: match.index, end: match.index + template.length, html};
   }
