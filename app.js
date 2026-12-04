@@ -450,7 +450,25 @@ function renderProbabilityCard(rows, caption) {
   return `<figure class="component-box probability-card"><div class="probability-keys">${keys}</div><div class="probability-bar" aria-hidden="true">${bar}</div><figcaption>${escapeHTML(caption.trim())}</figcaption></figure>`;
 }
 
+function renderBitPlaneCard(bits) {
+  let high = 0;
+  let low = 0;
+  const cells = bits.map((bit, index) => {
+    const position = 7 - index;
+    const weight = 2 ** position;
+    if (index < 5) high += Number(bit) * weight;
+    else low += Number(bit) * weight;
+    return `<li class="${index < 5 ? 'bit-high' : 'bit-low'}"><span>b${position}</span><strong>${bit}</strong><small>${weight}</small></li>`;
+  }).join('');
+  return `<div class="component-box bit-plane-card"><div class="bit-plane-key"><span>高位：主要视觉信息</span><span>低位：细微变化</span></div><ol aria-label="从高位到低位的二进制位及权重">${cells}</ol><dl><div><dt>高五位贡献</dt><dd>${high}</dd></div><div><dt>低三位贡献（LOTA 提取）</dt><dd>${low}</dd></div></dl></div>`;
+}
+
 function renderMarkdown(source) {
+  const bitPlane = source.match(/<card\b[^>]*>(?:(?!<\/card>)[\s\S])*?<grid columns=\{8\} gap=\{1\}>\s*\{#each \[([01](?:,\s*[01]){7})\] as b,i\}(?:(?!<\/card>)[\s\S])*?<\/card>/);
+  if (bitPlane && bitPlane[0].includes('{2**(7-i)}') && bitPlane[0].includes('低三位贡献（LOTA 提取）')) {
+    return renderMarkdown(source.slice(0, bitPlane.index)) + renderBitPlaneCard(bitPlane[1].split(',').map(bit => bit.trim())) +
+      renderMarkdown(source.slice(bitPlane.index + bitPlane[0].length));
+  }
   const random = source.match(/<card\b[^>]*>\s*\{#each \[([^\r\n]+)\] as d\}\s*<text weight="medium">\{d\.name\}<\/text>(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/);
   if (random && random[0].includes('47.5-v*36') && random[0].includes('{100+i}') &&
       random[0].includes('连续多个像素恰好保持平滑的概率较低')) {
