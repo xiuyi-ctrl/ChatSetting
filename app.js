@@ -3,6 +3,7 @@ const docs = [];
 let activeDoc = 0;
 let selected = 0;
 let saveQueue = Promise.resolve();
+let savedRevision = 0;
 
 function setRailCollapsed(collapsed) {
   document.querySelector('.app').classList.toggle('rail-collapsed', collapsed);
@@ -18,30 +19,50 @@ $('railToggle').addEventListener('click', () => setRailCollapsed(!document.query
 
 function openStore() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open('dialogue-atlas', 1);
-    request.onupgradeneeded = () => request.result.createObjectStore('state');
+    const request = indexedDB.open('dialogue-atlas', 2);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains('state')) request.result.createObjectStore('state');
+    };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-async function writeState() {
+async function writeState(nextDocs, nextActiveDoc) {
   const db = await openStore();
   try {
     await new Promise((resolve, reject) => {
       const transaction = db.transaction('state', 'readwrite');
-      transaction.objectStore('state').put({docs, activeDoc}, 'current');
-      transaction.oncomplete = resolve;
-      transaction.onerror = () => reject(transaction.error);
+      const store = transaction.objectStore('state');
+      const request = store.get('current');
+      const revision = savedRevision + 1;
+      let stale = false;
+      request.onsuccess = () => {
+        if ((request.result?.revision ?? 0) !== savedRevision) {
+          stale = true;
+          transaction.abort();
+          return;
+        }
+        store.put({docs: nextDocs, activeDoc: nextActiveDoc, revision}, 'current');
+      };
+      transaction.oncomplete = () => { savedRevision = revision; resolve(); };
+      transaction.onabort = () => {
+        if (stale) reject(new Error('另一个标签页已更新记录，请刷新后重试。'));
+        else reject(new Error('浏览器未能保存，请重试。'));
+      };
     });
   } finally {
     db.close();
   }
 }
 
-function persist() {
-  saveQueue = saveQueue.catch(() => {}).then(writeState);
+function queueStateWrite(write) {
+  saveQueue = saveQueue.catch(() => {}).then(write);
   return saveQueue;
+}
+
+function persist() {
+  return queueStateWrite(() => writeState(docs, activeDoc));
 }
 
 async function restore() {
@@ -58,7 +79,7 @@ async function restore() {
 }
 
 function savePosition() {
-  persist().catch(() => { $('parseStatus').textContent = '浏览器未能保存阅读位置'; });
+  persist().catch(error => { $('parseStatus').textContent = error.message || '浏览器未能保存阅读位置'; });
 }
 
 function textOf(blocks) {
@@ -1297,13 +1318,32 @@ function renderEmpty() {
   document.querySelector('.footer-nav').hidden = true;
 }
 
+let pendingDeletion = null;
+
 function confirmDocumentDelete(doc) {
   const dialog = $('deleteDialog');
+  pendingDeletion = doc;
   $('deleteFilename').textContent = doc.filename || doc.title;
-  dialog.returnValue = '';
+  $('deleteStatus').textContent = '';
   dialog.showModal();
-  $('cancelDelete').focus();
-  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'delete'), {once: true}));
+}
+
+function activeAfterDeletion(index, current, remaining) {
+  if (!remaining) return 0;
+  if (index < current) return current - 1;
+  return Math.min(current, remaining - 1);
+}
+
+function deleteDocument(doc) {
+  return queueStateWrite(async () => {
+    const index = docs.indexOf(doc);
+    if (index < 0) return;
+    const remaining = docs.filter(item => item !== doc);
+    await writeState(remaining, activeAfterDeletion(index, activeDoc, remaining.length));
+    activeDoc = activeAfterDeletion(index, activeDoc, docs.length - 1);
+    docs.splice(index, 1);
+    selected = docs[activeDoc]?.selected || 0;
+  });
 }
 
 async function importFiles(files) {
@@ -1463,18 +1503,8 @@ function updateWorkspace() {
     setMobileView('list');
     savePosition();
   }));
-  document.querySelectorAll('.workspace-delete').forEach(button => button.addEventListener('click', async () => {
-    const index = Number(button.dataset.index);
-    if (!await confirmDocumentDelete(docs[index])) return;
-    docs.splice(index, 1);
-    if (index < activeDoc) activeDoc--;
-    else if (index === activeDoc) activeDoc = Math.min(index, docs.length - 1);
-    selected = docs[activeDoc]?.selected || 0;
-    $('search').value = '';
-    updateWorkspace();
-    render();
-    try { await persist(); }
-    catch (_) { $('parseStatus').textContent = '删除未能保存，刷新后记录可能重新出现'; }
+  document.querySelectorAll('.workspace-delete').forEach(button => button.addEventListener('click', () => {
+    confirmDocumentDelete(docs[Number(button.dataset.index)]);
   }));
   document.querySelectorAll('.workspace-rename').forEach(button => button.addEventListener('click', () => openRename(Number(button.dataset.index))));
   revealInList(container, container.querySelector('.workspace-doc.active'));
@@ -1534,8 +1564,29 @@ document.querySelector('a[download]').addEventListener('click', e => {
 });
 $('linkForm').addEventListener('submit', e => { e.preventDefault(); importLink($('linkInput').value.trim()); });
 $('cancelDelete').addEventListener('click', () => $('deleteDialog').close('cancel'));
-$('confirmDelete').addEventListener('click', () => $('deleteDialog').close('delete'));
-$('deleteDialog').addEventListener('click', e => { if (e.target === $('deleteDialog')) $('deleteDialog').close('cancel'); });
+$('confirmDelete').addEventListener('click', async () => {
+  const button = $('confirmDelete');
+  if (!pendingDeletion || button.disabled) return;
+  button.disabled = $('cancelDelete').disabled = true;
+  $('deleteStatus').textContent = '正在保存删除…';
+  try {
+    await deleteDocument(pendingDeletion);
+  } catch (error) {
+    $('deleteStatus').textContent = error.message || '删除未能保存，请刷新后重试。';
+    return;
+  } finally {
+    button.disabled = $('cancelDelete').disabled = false;
+  }
+  $('deleteDialog').close('delete');
+  $('search').value = '';
+  updateWorkspace();
+  render();
+});
+$('deleteDialog').addEventListener('close', () => { pendingDeletion = null; });
+$('deleteDialog').addEventListener('cancel', e => { if ($('confirmDelete').disabled) e.preventDefault(); });
+$('deleteDialog').addEventListener('click', e => {
+  if (e.target === $('deleteDialog') && !$('confirmDelete').disabled) $('deleteDialog').close('cancel');
+});
 $('closeImage').addEventListener('click', () => $('imageDialog').close());
 $('closeAttachment').addEventListener('click', () => $('attachmentDialog').close());
 $('imageDialog').addEventListener('click', e => { if (e.target === $('imageDialog')) $('imageDialog').close(); });
@@ -1563,6 +1614,7 @@ async function initialize() {
   try {
     const state = await restore();
     if (state && Array.isArray(state.docs) && !docs.length) {
+      savedRevision = state.revision ?? 0;
       docs.push(...state.docs);
       activeDoc = docs.length ? Math.min(state.activeDoc || 0, docs.length - 1) : 0;
       selected = docs[activeDoc]?.selected || 0;
