@@ -1189,6 +1189,9 @@ document.querySelectorAll('.mobile-tabs button').forEach(button => button.addEve
 function render() {
   const doc = docs[activeDoc];
   if (!doc) { renderEmpty(); return; }
+  if (!Number.isInteger(selected) || selected < 0 || selected >= doc.turns.length) {
+    selected = doc.selected = 0;
+  }
   document.querySelector('.thread').hidden = false;
   document.querySelector('.footer-nav').hidden = false;
   const turn = doc.turns[selected];
@@ -1199,13 +1202,21 @@ function render() {
   $('docMeta').textContent = `${doc.type === 'link' ? (doc.platform || '分享') + '链接' : 'Word 文档'} · ${doc.turns.length} 轮问答`;
   $('docCrumb').textContent = doc.title;
   $('description').textContent = turn.warnings.length ? turn.warnings.join('；') : '按原始文档顺序展示，图片保留在所属消息中。';
-  $('question').innerHTML = renderBlocks(turn.question, '提问', doc.type === 'link', 'question');
-  $('answer').innerHTML = renderBlocks(turn.answer, '回答', doc.type === 'link', 'answer');
   $('qmeta').textContent = turn.question.some(b => b.type === 'image' || b.type === 'missing-image') ? '图文内容' : '文字内容';
   $('ameta').textContent = turn.answer.some(b => b.type === 'image' || b.type === 'missing-image') ? '图文内容' : '文字内容';
   $('prev').disabled = selected === 0;
   $('next').disabled = selected === doc.turns.length - 1;
   $('parseStatus').textContent = '已完成解析';
+  for (const [side, label] of [['question', '提问'], ['answer', '回答']]) {
+    try {
+      $(side).innerHTML = renderBlocks(turn[side], label, doc.type === 'link', side);
+    } catch (error) {
+      $(side).textContent = `本轮${label}显示失败。`;
+      $('parseStatus').textContent = '本轮部分内容显示失败';
+      console.error(error);
+    }
+  }
+  renderList();
   document.querySelectorAll('#question img, #answer img').forEach(img => {
     img.tabIndex = 0;
     img.addEventListener('click', () => openImage(img));
@@ -1266,7 +1277,6 @@ function render() {
     link.click();
     setTimeout(() => URL.revokeObjectURL(href), 60000);
   }));
-  renderList();
 }
 let pendingImage = null;
 $('imageInput').addEventListener('change', async e => {
