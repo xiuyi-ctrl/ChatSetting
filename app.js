@@ -277,11 +277,11 @@ function renderSharedDiagram(source) {
   return renderPixelComparison(source);
 }
 
-function renderArtifactGrid(light, dark, label) {
+function renderArtifactGrid(light, dark, label, isAlternate = (_, row, column) => (row + column) % 2 !== 0) {
   const cells = Array.from({length: 64}, (_, i) => {
     const row = Math.floor(i / 8);
     const column = i % 8;
-    const fill = (row + column) % 2 ? dark : light;
+    const fill = isAlternate(i, row, column) ? dark : light;
     return `<rect x="${column * 18}" y="${row * 18}" width="18" height="18" fill="${fill}"/>`;
   }).join('');
   return `<svg class="artifact-grid" viewBox="0 0 144 144" role="img" aria-label="${label}">${cells}</svg><p>${label}</p>`;
@@ -340,7 +340,19 @@ function renderRatingCard(data) {
   return `<ul class="component-box rating-card">${rows}</ul>`;
 }
 
+function renderSpatialExample() {
+  const original = renderArtifactGrid('#656565', '#666666', '伪影不明显');
+  const mapped = renderArtifactGrid('#eeeeee', '#555555', '伪影得到突出');
+  const shuffled = renderArtifactGrid('#eeeeee', '#555555', '周期结构被破坏', i => Math.sin(i * 18.39) <= 0);
+  return `<div class="artifact-columns artifact-spatial"><div class="artifact-column"><strong>原始图像</strong>${original}</div><div class="artifact-column"><strong>像素级映射</strong>${mapped}</div><div class="artifact-column"><strong>随机打乱像素</strong>${shuffled}</div></div>`;
+}
+
 function renderMarkdown(source) {
+  const spatial = source.match(/<grid\b[^>]*>\s*\{#each \["原始图像","像素级映射","随机打乱像素"\] as name,n\}(?:(?!<\/grid>)[\s\S])*?<\/grid-item>\s*\{\/each\}\s*<\/grid>/);
+  if (spatial && spatial[0].includes('Math.sin(i*18.39)')) {
+    return renderMarkdown(source.slice(0, spatial.index)) + renderSpatialExample() +
+      renderMarkdown(source.slice(spatial.index + spatial[0].length));
+  }
   const ratings = /<box\b[^>]*>\s*\{#each \[([^\r\n]+)\] as d\}\s*<row\b[^>]*>(?:(?!\{\/each\}\s*<\/box>)[\s\S])*?<caption>\{d\.v\}\/5<\/caption>\s*<\/row>\s*\{\/each\}\s*<\/box>/g;
   for (const match of source.matchAll(ratings)) {
     if (!match[0].includes('Array.from({length:5})')) continue;
