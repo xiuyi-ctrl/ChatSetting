@@ -463,7 +463,78 @@ function renderBitPlaneCard(bits) {
   return `<div class="component-box bit-plane-card"><div class="bit-plane-key"><span>高位：主要视觉信息</span><span>低位：细微变化</span></div><ol aria-label="从高位到低位的二进制位及权重">${cells}</ol><dl><div><dt>高五位贡献</dt><dd>${high}</dd></div><div><dt>低三位贡献（LOTA 提取）</dt><dd>${low}</dd></div></dl></div>`;
 }
 
+function renderLowBitDemo(title, value, caption) {
+  const bits = Array.from({length: 8}, (_, i) => `<li class="${i < 5 ? 'bit-high' : 'bit-low'}"><span>b${7 - i}</span><strong data-bit="${7 - i}"></strong></li>`).join('');
+  const results = ['低位图', 'Scaling', 'Thresholding'].map(name =>
+    `<div><span class="low-bit-swatch" aria-hidden="true"></span><strong></strong><span>${name}</span></div>`
+  ).join('');
+  return `<section class="component-box bit-plane-card pixel-calculator low-bit-demo">
+    <strong>${escapeHTML(title)}</strong><label><span class="pixel-calculator-label">原始像素值 <strong class="low-bit-value">${value}</strong></span>
+    <input type="range" min="0" max="255" step="1" value="${value}"></label>
+    <ol aria-label="八位二进制值">${bits}</ol><div class="low-bit-results">${results}</div>
+    <div class="component-caption"><p>${escapeHTML(caption)}</p></div></section>`;
+}
+
+function bindLowBitDemos(root) {
+  root.querySelectorAll('.low-bit-demo').forEach(demo => {
+    const slider = demo.querySelector('input');
+    const bits = [...demo.querySelectorAll('[data-bit]')];
+    const results = [...demo.querySelectorAll('.low-bit-results > div')];
+    const update = () => {
+      const value = slider.valueAsNumber;
+      const low = value % 8;
+      demo.querySelector('.low-bit-value').textContent = value;
+      bits.forEach(bit => { bit.textContent = (value >> Number(bit.dataset.bit)) & 1; });
+      [low, Math.round(low * 255 / 7), low === 0 ? 0 : 255].forEach((result, i) => {
+        results[i].querySelector('strong').textContent = result;
+        results[i].querySelector('.low-bit-swatch').style.backgroundColor = `rgb(${result},${result},${result})`;
+      });
+    };
+    slider.addEventListener('input', update);
+    update();
+  });
+}
+
+function renderGradientKernels(source) {
+  const pattern = /\{name:"([^"]+)",a:\[(-?1(?:,-?1|,0){1,3}|0(?:,-?1|,0){1,3})\],cols:([12]),dir:"([hvda])"\}/g;
+  const kernels = [...source.matchAll(pattern)];
+  if (kernels.length !== 4 || source.replace(pattern, '').replace(/[\s,]/g, '')) return null;
+  const arrows = {h: '→', v: '↓', d: '↘', a: '↙'};
+  return `<div class="gradient-kernels">${kernels.map(([, name, values, columns, direction]) => {
+    const cells = values.split(',').map(value => `<span class="kernel-${value === '0' ? 'zero' : value === '1' ? 'positive' : 'negative'}">${value}</span>`).join('');
+    return `<div class="component-box gradient-kernel"><strong>${escapeHTML(name)}</strong><div><span class="kernel-matrix" style="grid-template-columns:repeat(${columns},1fr)">${cells}</span><span class="kernel-arrow" aria-hidden="true">${arrows[direction]}</span></div></div>`;
+  }).join('')}</div>`;
+}
+
+function renderPatchScores(scores, caption) {
+  const values = scores.split(',').map(Number);
+  const maximum = Math.max(...values);
+  if (!Number.isFinite(maximum) || maximum <= 0) return null;
+  const rows = values.map((value, i) =>
+    `<li${value === maximum ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>Patch ${i + 1}</span><span>${value}</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${value / maximum * 100}%"></span></div></li>`
+  ).join('');
+  return `<figure class="component-chart metric-card patch-scores"><ul>${rows}</ul><figcaption>${escapeHTML(caption.trim())}</figcaption></figure>`;
+}
+
 function renderMarkdown(source) {
+  const lowBits = source.match(/\{@body const \[pixel,setPixel\]=DIL\.useState\((\d{1,3})\)\}\s*\{@body const bits=Array\.from[^\r\n]*\}\s*<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>(?:(?!<\/card>)[\s\S])*?<caption>(拖动滑块观察变化。[^<]+)<\/caption>\s*<\/card>/);
+  if (lowBits && Number(lowBits[1]) <= 255 && lowBits[0].includes('pixel%8===0?0:255') &&
+      lowBits[0].includes('Math.round((pixel%8)*255/7)')) {
+    return renderMarkdown(source.slice(0, lowBits.index)) + renderLowBitDemo(lowBits[2], Number(lowBits[1]), lowBits[3]) +
+      renderMarkdown(source.slice(lowBits.index + lowBits[0].length));
+  }
+  const gradient = source.match(/<grid columns=\{2\} gap=\{3\}>\s*\{#each \[([^\r\n]+)\] as item\}\s*<grid-item>(?:(?!<\/grid>)[\s\S])*?<\/grid-item>\s*\{\/each\}\s*<\/grid>/);
+  if (gradient && gradient[0].includes('item.a as v,i') && gradient[0].includes('item.dir==="h"')) {
+    const chart = renderGradientKernels(gradient[1]);
+    if (chart) return renderMarkdown(source.slice(0, gradient.index)) + chart +
+      renderMarkdown(source.slice(gradient.index + gradient[0].length));
+  }
+  const patches = source.match(/<card\b[^>]*>\s*\{#each \[(\d+(?:,\d+){5})\] as v,i\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<caption>(示例数据：最终选择 Patch [^<]+)<\/caption>\s*<\/card>/);
+  if (patches && patches[0].includes('check-circle-filled')) {
+    const chart = renderPatchScores(patches[1], patches[2]);
+    if (chart) return renderMarkdown(source.slice(0, patches.index)) + chart +
+      renderMarkdown(source.slice(patches.index + patches[0].length));
+  }
   const bitPlane = source.match(/<card\b[^>]*>(?:(?!<\/card>)[\s\S])*?<grid columns=\{8\} gap=\{1\}>\s*\{#each \[([01](?:,\s*[01]){7})\] as b,i\}(?:(?!<\/card>)[\s\S])*?<\/card>/);
   if (bitPlane && bitPlane[0].includes('{2**(7-i)}') && bitPlane[0].includes('低三位贡献（LOTA 提取）')) {
     return renderMarkdown(source.slice(0, bitPlane.index)) + renderBitPlaneCard(bitPlane[1].split(',').map(bit => bit.trim())) +
@@ -774,6 +845,7 @@ function render() {
   });
   bindChecklists(document);
   bindPixelCalculators(document);
+  bindLowBitDemos(document);
   document.querySelectorAll('.research-survey').forEach(survey => survey.querySelector('.survey-submit').addEventListener('click', () => {
     const output = survey.querySelector('.survey-prompt');
     if (survey.classList.contains('focus-survey')) {
