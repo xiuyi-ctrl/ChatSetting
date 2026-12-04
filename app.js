@@ -312,7 +312,159 @@ function renderSharedDiagram(source) {
     }).join('');
     return `<svg class="component-diagram" viewBox="0 0 300 72" role="img" aria-label="两种像素映射结果示意">${pixels}</svg>`;
   }
-  return renderPixelComparison(source);
+  return renderPixelComparison(source) || renderStaticSvg(source);
+}
+
+function renderStaticSvg(source) {
+  if (/\{[#/:@]|=\s*\{|>\s*\{/.test(source)) {
+    try { source = expandSvgTemplate(source); }
+    catch (_) { return ''; }
+  }
+  const attributeNames = {
+    strokeWidth: 'stroke-width', strokeDasharray: 'stroke-dasharray', strokeDashoffset: 'stroke-dashoffset',
+    strokeLinecap: 'stroke-linecap', strokeLinejoin: 'stroke-linejoin', strokeOpacity: 'stroke-opacity',
+    fillOpacity: 'fill-opacity', fillRule: 'fill-rule', textAnchor: 'text-anchor',
+    dominantBaseline: 'dominant-baseline', fontSize: 'font-size', fontWeight: 'font-weight',
+    fontFamily: 'font-family', markerStart: 'marker-start', markerMid: 'marker-mid', markerEnd: 'marker-end',
+    stopColor: 'stop-color', stopOpacity: 'stop-opacity', clipPath: 'clip-path'
+  };
+  const normalized = source.replace(/<[\w:-]+(?:"[^"]*"|'[^']*'|[^"'<>])*>/g, tag =>
+    tag.replace(/(\s)([\w:-]+)(\s*=\s*)("[^"]*"|'[^']*')/g,
+      (_, space, name, equals, value) => `${space}${Object.hasOwn(attributeNames, name) ? attributeNames[name] : name}${equals}${value}`));
+  const namespace = 'http://www.w3.org/2000/svg';
+  const parser = new DOMParser();
+  let svg = parser.parseFromString(normalized, 'image/svg+xml').documentElement;
+  if (svg.localName !== 'svg') return '';
+  if (!svg.namespaceURI) {
+    svg = parser.parseFromString(normalized.replace(/^<svg\b/, `<svg xmlns="${namespace}"`), 'image/svg+xml').documentElement;
+  }
+  if (svg.namespaceURI !== namespace) return '';
+  const title = svg.querySelector(':scope > title')?.textContent.trim();
+  const data = encodeURIComponent(new XMLSerializer().serializeToString(svg));
+  // SVG loaded as an image cannot run scripts or load external resources.
+  return `<img class="shared-svg" src="data:image/svg+xml,${data}" alt="${escapeHTML(svg.getAttribute('aria-label') || title || '对话示意图')}">`;
+}
+
+function expandSvgTemplate(source, scope = Object.create(null)) {
+  let iterations = 0;
+  function expand(body, bindings) {
+    const tokens = /\{#each\s+([^\r\n]+?)\s+as\s+([\w$]+)(?:,\s*([\w$]+))?\}|(=\s*)?\{(`[^`]*`|[^{}\r\n]+)\}/g;
+    let output = '';
+    let offset = 0;
+    let match;
+    while ((match = tokens.exec(body))) {
+      output += body.slice(offset, match.index);
+      if (match[1]) {
+        const boundary = findTemplateEnd(body, tokens.lastIndex, 'each');
+        const values = readSvgExpression(match[1], bindings);
+        if (!boundary || !Array.isArray(values)) throw new Error('Invalid SVG loop');
+        const content = body.slice(tokens.lastIndex, boundary.start);
+        for (const [index, value] of values.entries()) {
+          if (++iterations > 2048) throw new Error('Too many SVG elements');
+          const next = Object.assign(Object.create(null), bindings, {[match[2]]: value});
+          if (match[3]) next[match[3]] = index;
+          output += expand(content, next);
+        }
+        tokens.lastIndex = boundary.end;
+      } else {
+        const value = readSvgExpression(match[5], bindings);
+        if (typeof value !== 'string' && !Number.isFinite(value)) throw new Error('Invalid SVG value');
+        const text = escapeHTML(String(value)).replaceAll('{', '&#123;').replaceAll('}', '&#125;');
+        output += match[4] ? `${match[4]}"${text}"` : text;
+      }
+      if (output.length > 200000) throw new Error('SVG output too large');
+      offset = tokens.lastIndex;
+    }
+    return output + body.slice(offset);
+  }
+  if (source.length > 200000) throw new Error('SVG source too large');
+  return expand(source, scope);
+}
+
+function readSvgExpression(source, bindings) {
+  source = source.trim();
+  if (source.startsWith('`') && source.endsWith('`')) {
+    return source.slice(1, -1).replace(/\$\{([^{}]+)\}/g, (_, expression) => {
+      const value = readSvgExpression(expression, bindings);
+      if (typeof value !== 'string' && !Number.isFinite(value)) throw new Error('Invalid SVG interpolation');
+      return String(value);
+    });
+  }
+  if (source.length > 8000) throw new Error('SVG expression too large');
+  const token = /\s*("(?:[^"\\]|\\.)*"|\d+(?:\.\d*)?|\.\d+|[a-zA-Z_$][\w$]*|===|[()[\]{},:.?+*/%-])/gy;
+  const parts = [];
+  while (token.lastIndex < source.length) {
+    const match = token.exec(source);
+    if (!match) throw new Error('Unsupported SVG expression');
+    parts.push(match[1]);
+  }
+  let pos = 0;
+  const take = value => {
+    if (parts[pos] !== value) return false;
+    pos++;
+    return true;
+  };
+  const expect = value => { if (!take(value)) throw new Error('Invalid SVG expression'); };
+  const operators = {'===': 1, '+': 2, '-': 2, '*': 3, '/': 3, '%': 3};
+  function expression(min = 1) {
+    let result = primary();
+    while (Object.hasOwn(operators, parts[pos]) && operators[parts[pos]] >= min) {
+      const op = parts[pos++];
+      const right = expression(operators[op] + 1);
+      if (op === '===') result = result === right;
+      else {
+        if (!Number.isFinite(result) || !Number.isFinite(right)) throw new Error('Invalid SVG arithmetic');
+        if (op === '+') result += right;
+        if (op === '-') result -= right;
+        if (op === '*') result *= right;
+        if (op === '/') result /= right;
+        if (op === '%') result %= right;
+      }
+    }
+    if (min === 1 && take('?')) {
+      const yes = expression();
+      expect(':');
+      const no = expression();
+      return result ? yes : no;
+    }
+    return result;
+  }
+  function primary() {
+    let value;
+    const first = parts[pos++];
+    if (first === '-') return -primary();
+    if (first === '(') { value = expression(); expect(')'); }
+    else if (first === '[') {
+      const start = pos - 1;
+      let depth = 1;
+      while (pos < parts.length && depth) {
+        const part = parts[pos++];
+        if (part === '[') depth++;
+        if (part === ']') depth--;
+      }
+      value = readTemplateArray(parts.slice(start, pos).join(' '));
+      if (!value) throw new Error('Invalid SVG array');
+    } else if (/^\d|^\.\d/.test(first)) value = Number(first);
+    else if (first?.startsWith('"')) value = JSON.parse(first);
+    else if (Object.hasOwn(bindings, first)) value = bindings[first];
+    else if (first === 'Math' && take('.') && take('floor') && take('(')) {
+      value = Math.floor(expression());
+      expect(')');
+    } else throw new Error('Unsupported SVG value');
+    while (parts[pos] === '.' || parts[pos] === '[') {
+      let key;
+      if (take('.')) key = parts[pos++];
+      else { expect('['); key = expression(); expect(']'); }
+      if (!value || typeof value !== 'object' || !['string', 'number'].includes(typeof key) || !Object.hasOwn(value, key)) {
+        throw new Error('Unknown SVG field');
+      }
+      value = value[key];
+    }
+    return value;
+  }
+  const value = expression();
+  if (pos !== parts.length) throw new Error('Unexpected SVG expression');
+  return value;
 }
 
 function renderArtifactGrid(light, dark, label, isAlternate = (_, row, column) => (row + column) % 2 !== 0) {
@@ -422,8 +574,14 @@ function renderStaticLoop(header, body) {
   const [, , variable, indexName] = match;
   const parts = [];
   for (const [index, record] of data.entries()) {
-    let unsupported = /\{[#/:@]/.test(body);
-    const resolved = body.replace(/\{([a-zA-Z_$][\w$]*)(?:\.([a-zA-Z_$][\w$]*))?(?:\.toFixed\(([0-6])\))?\}/g, (raw, name, field, digits) => {
+    const scope = Object.assign(Object.create(null), {[variable]: record});
+    if (indexName) scope[indexName] = index;
+    const withDiagrams = body.replace(/<svg\b[^>]*>[\s\S]*?<\/svg\s*>/gi, svg => {
+      try { return expandSvgTemplate(svg, scope); }
+      catch (_) { return svg; }
+    });
+    let unsupported = /\{[#/:@]/.test(withDiagrams);
+    const resolved = withDiagrams.replace(/\{([a-zA-Z_$][\w$]*)(?:\.([a-zA-Z_$][\w$]*))?(?:\.toFixed\(([0-6])\))?\}/g, (raw, name, field, digits) => {
       let value = name === variable ? record : name === indexName ? index : undefined;
       if (field) value = value && typeof value === 'object' && Object.hasOwn(value, field) ? value[field] : undefined;
       if (typeof value !== 'string' && typeof value !== 'number') {

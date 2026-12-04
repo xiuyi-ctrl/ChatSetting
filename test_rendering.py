@@ -16,6 +16,58 @@ if not CHROME:
 
 @unittest.skipUnless(CHROME, 'Chrome or Chromium is required for the rendering regression')
 class TemplateRenderingTest(unittest.TestCase):
+    def test_imported_svg_flowchart_loads_as_image(self):
+        sample = '''
+## Classification flow
+
+<card><svg viewBox="0 0 300 90" onload="parent.diagramScriptRan=true">
+  <title>RGB and NPR</title>
+  <defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+  <rect x="10" y="10" width={85} height="25" fill="#aaccee"/>
+  <path d="M95 22H160" stroke="black" strokeWidth={2} strokeDasharray="4 3" markerEnd="url(#arrow)"/>
+  {#each [{x:12,t:"Input"},{x:150,t:"Output"}] as node,i}
+    {#each [0,1] as j}
+      <circle cx={node.x+j*5} cy={i===0?60:65} r="2"/>
+    {/each}
+    <path d={`M${node.x+1} 46 V55`}/><text x={node.x} y="46">{node.t}</text>
+  {/each}
+  <text x="15" y="27">RGB</text><text x="165" y="27">Classification</text>
+</svg><caption>Training-only connections are dashed.</caption></card>
+
+{#each [{x:4,title:"Outer"}] as node}
+<box><svg viewBox="0 0 100 30"><text x={node.x+2} y="15">{node.title}</text></svg></box>
+{/each}
+
+<svg viewBox="0 0 10 10"><rect width={size*2} height="10"/></svg>
+
+```svg
+<svg viewBox="0 0 10 10"><circle r="4"/></svg>
+```
+'''
+        assertions = r'''
+(async () => {
+  try {
+    document.body.innerHTML = renderMarkdown(sample);
+    const images = document.querySelectorAll('img');
+    if (images.length !== 2) throw Error('expected two SVG images');
+    const diagram = images[0];
+    await diagram.decode();
+    if (!diagram.naturalWidth || diagram.alt !== 'RGB and NPR') throw Error('image failed to load');
+    const svg = decodeURIComponent(diagram.getAttribute('src').split(',')[1]);
+    if (!svg.includes('stroke-width="2"') || !svg.includes('marker-end="url(#arrow)"') ||
+        !svg.includes('cx="155" cy="65"') || !svg.includes('M151 46 V55') || !svg.includes('>Output<')) {
+      throw Error('diagram geometry changed');
+    }
+    if (!decodeURIComponent(images[1].src).includes('<text x="6" y="15">Outer</text>')) throw Error('outer loop diagram');
+    if (document.querySelector('svg') || window.diagramScriptRan) throw Error('SVG escaped its image context');
+    if (!document.querySelector('code').textContent.includes('<svg')) throw Error('fenced source should stay code');
+    if (!document.body.textContent.includes('此示意图暂无法显示')) throw Error('dynamic fallback missing');
+    document.body.dataset.result = 'pass';
+  } catch (error) { document.body.dataset.error = error.message; }
+})();
+'''
+        self.assert_rendering(sample, assertions)
+
     def test_static_loops_captions_and_fallback(self):
         sample = """
 <grid columns={3}>
