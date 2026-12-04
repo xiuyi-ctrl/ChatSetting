@@ -422,7 +422,48 @@ function renderPixelSwatches(values, caption, mapped) {
   return `<div class="pixel-swatches"><strong>${title}</strong><div class="pixel-swatches-row" role="img" aria-label="${title}的像素值：${numbers.join('、')}">${colors}</div><div class="component-caption"><p>${escapeHTML(caption.trim())}</p></div></div>`;
 }
 
+function renderRandomExamples(data) {
+  const itemPattern = /\{name:"([^"\r\n]+)",a:\[([-\d., \t]+)\]\}/g;
+  const items = [...data.matchAll(itemPattern)];
+  if (items.length !== 3 || data.replace(itemPattern, '').replace(/[\s,]/g, '')) return null;
+  const captions = [
+    '原有平滑结构被明显破坏。',
+    '100 和 101 映射后仍然接近，但整体平滑结构被破坏。',
+    '理论上可能发生，但连续多个像素恰好保持平滑的概率较低。'
+  ];
+  const charts = [];
+  for (const [index, [, title, dataPoints]] of items.entries()) {
+    const values = dataPoints.split(',').map(Number);
+    if (values.length !== 6 || values.some(value => !Number.isFinite(value) || Math.abs(value) > 1)) return null;
+    const points = values.map((value, i) => [40 + i * 50, (47.5 - value * 36).toFixed(2)]);
+    const labels = points.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="3.5" fill="#4986bc"/><text x="${x}" y="${Number(y) - 8}" text-anchor="middle">${values[i].toFixed(2)}</text><text x="${x}" y="105" text-anchor="middle">${100 + i}</text>`).join('');
+    charts.push(`<div class="random-example"><strong>${escapeHTML(title)}</strong><svg class="component-diagram random-line" viewBox="0 0 320 115" role="img" aria-label="${escapeHTML(title)}：${values.join('、')}"><path d="M30 8 V87 H302 M30 47.5 H302" fill="none" stroke="currentColor" stroke-opacity=".2"/><polyline points="${points.join(' ')}" stroke="#4986bc" stroke-width="2.5" fill="none"/><g font-size="10" fill="currentColor">${labels}</g></svg><div class="component-caption"><p>${captions[index]}</p></div></div>`);
+  }
+  return `<div class="component-box random-examples">${charts.join('<hr class="component-divider">')}</div>`;
+}
+
+function renderProbabilityCard(rows, caption) {
+  const segments = [...rows.matchAll(/<row align="center">\s*<box background="(#[0-9a-fA-F]{6})" size="10px" radius="sm"\/>\s*<text size="sm">([^<]+)<\/text>\s*<spacer\/>\s*\*\*(\d+(?:\.\d+)?)%\*\*\s*<\/row>/g)];
+  if (segments.length !== 2 || Math.abs(segments.reduce((sum, row) => sum + Number(row[3]), 0) - 100) > 0.01) return null;
+  const keys = segments.map(([, color, label, percent]) => `<div><i style="background:${color}" aria-hidden="true"></i><span>${escapeHTML(label)}</span><strong>${percent}%</strong></div>`).join('');
+  const bar = segments.map(([, color, , percent]) => `<span style="width:${percent}%;background:${color}"></span>`).join('');
+  return `<figure class="component-box probability-card"><div class="probability-keys">${keys}</div><div class="probability-bar" aria-hidden="true">${bar}</div><figcaption>${escapeHTML(caption.trim())}</figcaption></figure>`;
+}
+
 function renderMarkdown(source) {
+  const random = source.match(/<card\b[^>]*>\s*\{#each \[([^\r\n]+)\] as d\}\s*<text weight="medium">\{d\.name\}<\/text>(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/);
+  if (random && random[0].includes('47.5-v*36') && random[0].includes('{100+i}') &&
+      random[0].includes('连续多个像素恰好保持平滑的概率较低')) {
+    const charts = renderRandomExamples(random[1]);
+    if (charts) return renderMarkdown(source.slice(0, random.index)) + charts +
+      renderMarkdown(source.slice(random.index + random[0].length));
+  }
+  const probability = source.match(/<card\b[^>]*>\s*(<row align="center">\s*<box background="#D99B50" size="10px"(?:(?!<\/card>)[\s\S])*?)<row gap=\{0\} height="24px" radius="md" clip>\s*<box background="#D99B50" width="[\d.]+%"\/>\s*<box background="#548BBF" width="[\d.]+%"\/>\s*<\/row>\s*<caption>([^<]+)<\/caption>\s*<\/card>/);
+  if (probability) {
+    const chart = renderProbabilityCard(probability[1], probability[2]);
+    if (chart) return renderMarkdown(source.slice(0, probability.index)) + chart +
+      renderMarkdown(source.slice(probability.index + probability[0].length));
+  }
   const swatches = source.match(/<box\b[^>]*>\s*\*\*映射前\*\*\s*<row\b[^>]*>\s*\{#each \[([-\d., \t]+)\] as v\}\s*<box\b[^>]*\/\s*>\s*\{\/each\}\s*<\/row>\s*<caption>([^<]+)<\/caption>\s*<divider\b[^>]*\/>\s*\*\*映射后\*\*\s*<row\b[^>]*>\s*\{#each \[([-\d., \t]+)\] as v\}\s*<box\b[^>]*\/\s*>\s*\{\/each\}\s*<\/row>\s*<caption>([^<]+)<\/caption>\s*<\/box>/);
   if (swatches && swatches[0].includes('rgb(${v},${v},${v})') &&
       swatches[0].includes('Math.round((v+1.28)/2.56*255)')) {
