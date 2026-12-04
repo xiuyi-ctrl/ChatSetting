@@ -410,7 +410,28 @@ function bindPixelCalculators(root) {
   });
 }
 
+function renderPixelSwatches(values, caption, mapped) {
+  const numbers = values.split(',').map(value => Number(value.trim()));
+  if (numbers.length !== 6 || numbers.some(value => !Number.isFinite(value) ||
+      (mapped ? Math.abs(value) > 1.28 : !Number.isInteger(value) || value < 0 || value > 255))) return null;
+  const colors = numbers.map(value => {
+    const gray = mapped ? Math.round((value + 1.28) / 2.56 * 255) : value;
+    return `<span style="background:rgb(${gray},${gray},${gray})" title="${value}"></span>`;
+  }).join('');
+  const title = mapped ? '映射后' : '映射前';
+  return `<div class="pixel-swatches"><strong>${title}</strong><div class="pixel-swatches-row" role="img" aria-label="${title}的像素值：${numbers.join('、')}">${colors}</div><div class="component-caption"><p>${escapeHTML(caption.trim())}</p></div></div>`;
+}
+
 function renderMarkdown(source) {
+  const swatches = source.match(/<box\b[^>]*>\s*\*\*映射前\*\*\s*<row\b[^>]*>\s*\{#each \[([-\d., \t]+)\] as v\}\s*<box\b[^>]*\/\s*>\s*\{\/each\}\s*<\/row>\s*<caption>([^<]+)<\/caption>\s*<divider\b[^>]*\/>\s*\*\*映射后\*\*\s*<row\b[^>]*>\s*\{#each \[([-\d., \t]+)\] as v\}\s*<box\b[^>]*\/\s*>\s*\{\/each\}\s*<\/row>\s*<caption>([^<]+)<\/caption>\s*<\/box>/);
+  if (swatches && swatches[0].includes('rgb(${v},${v},${v})') &&
+      swatches[0].includes('Math.round((v+1.28)/2.56*255)')) {
+    const before = renderPixelSwatches(swatches[1], swatches[2], false);
+    const after = renderPixelSwatches(swatches[3], swatches[4], true);
+    if (before && after) return renderMarkdown(source.slice(0, swatches.index)) +
+      `<figure class="component-box pixel-swatches-card">${before}<hr class="component-divider">${after}</figure>` +
+      renderMarkdown(source.slice(swatches.index + swatches[0].length));
+  }
   const calculator = source.match(/\{@body const \[v,setV\]=DIL\.useState\((\d{1,3})\)\}\s*\{@body const r=Math\.round\(v\/256\*100\)\/100\}\s*\{@body const q=r\*256\}\s*<card\b[^>]*>(?:(?!<\/card>)[\s\S])*?<\/svg>\s*<caption>([^<]+)<\/caption>\s*<\/card>/);
   if (calculator && Number(calculator[1]) <= 255 &&
       calculator[0].includes('<slider min={0} max={255} step={1} value={v}')) {
@@ -530,7 +551,8 @@ function renderMarkdown(source) {
       if (name === 'text' && /\bcolor="secondary"/.test(raw)) classes.push('component-secondary');
       if (name === 'badge' && /\bcolor="success"/.test(raw)) classes.push('component-success');
       html += `<div class="${classes.join(' ')}">`;
-      stack.push(name);
+      if (/\/\s*>$/.test(raw)) html += '</div>';
+      else stack.push(name);
     }
     offset = match.index + raw.length;
   }
