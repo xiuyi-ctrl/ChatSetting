@@ -314,7 +314,7 @@ function renderArtifactExample(source) {
 }
 
 function parseMetricItems(data, max) {
-  const itemPattern = /\{n:\s*("(?:[^"\\]|\\.)*"),\s*v:\s*(\d+(?:\.\d+)?)\}/g;
+  const itemPattern = /\{(?:n|name):\s*("(?:[^"\\]|\\.)*"),\s*v:\s*(\d+(?:\.\d+)?)\}/g;
   const items = [...data.matchAll(itemPattern)];
   if (!items.length || data.replace(itemPattern, '').replace(/[\s,]/g, '')) return null;
   try {
@@ -323,11 +323,18 @@ function parseMetricItems(data, max) {
   } catch (_) { return null; }
 }
 
+function renderBarRow(label, value, width, highlighted) {
+  return `<li${highlighted ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(label)}</span><span>${value}</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${width}%"></span></div></li>`;
+}
+
 function renderMetricCard(title, data) {
   const items = parseMetricItems(data, 100);
   if (!items) return null;
-  const bars = items.map(({name, value}) => `<li${value > 97 ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(name)}</span><span>${value.toFixed(1)}%</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${value}%"></span></div></li>`).join('');
-  return `<div class="component-chart metric-card"><strong>${escapeHTML(title.trim())}</strong><ul>${bars}</ul></div>`;
+  const bars = items.map(({name, value}, index) =>
+    renderBarRow(name, value.toFixed(1) + '%', value, title ? value > 97 : index === 0)
+  ).join('');
+  const heading = title ? `<strong>${escapeHTML(title.trim())}</strong>` : '';
+  return `<div class="component-chart metric-card">${heading}<ul>${bars}</ul></div>`;
 }
 
 function renderRatingCard(data) {
@@ -506,17 +513,30 @@ function renderGradientKernels(source) {
   }).join('')}</div>`;
 }
 
-function renderPatchScores(scores, caption) {
-  const values = scores.split(',').map(Number);
-  const maximum = Math.max(...values);
-  if (!Number.isFinite(maximum) || maximum <= 0) return null;
-  const rows = values.map((value, i) =>
-    `<li${value === maximum ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>Patch ${i + 1}</span><span>${value}</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${value / maximum * 100}%"></span></div></li>`
+function renderPatchScores(items, caption) {
+  if (items.some(({index, value}) => !Number.isSafeInteger(index) || !Number.isSafeInteger(value))) return null;
+  const maximum = Math.max(...items.map(item => item.value));
+  if (maximum <= 0) return null;
+  const rows = items.map(({index, value}) =>
+    renderBarRow(`Patch ${index}`, value, value / maximum * 100, value === maximum)
   ).join('');
   return `<figure class="component-chart metric-card patch-scores"><ul>${rows}</ul><figcaption>${escapeHTML(caption.trim())}</figcaption></figure>`;
 }
 
 function renderMarkdown(source) {
+  const moduleBars = source.match(/<box\b[^>]*>\s*\{#each \[([^\r\n]+)\] as item,i\}\s*<box gap=\{1\}>\s*<row>\s*<text weight=\{i===0\?"medium":"normal"\}>\{item\.name\}<\/text>\s*<spacer\/>\s*\*\*\{item\.v\.toFixed\(1\)\}%\*\*(?:(?!\{\/each\})[\s\S])*?\{\/each\}\s*<\/box>/);
+  if (moduleBars && moduleBars[0].includes('width={`${item.v}%`}')) {
+    const chart = renderMetricCard('', moduleBars[1]);
+    if (chart) return renderMarkdown(source.slice(0, moduleBars.index)) + chart +
+      renderMarkdown(source.slice(moduleBars.index + moduleBars[0].length));
+  }
+  const numberedPatches = source.match(/<box\b[^>]*>\s*\{#each \[((?:\{n:\d+,v:\d+\},\s*){5}\{n:\d+,v:\d+\})\] as item\}\s*<row\b[^>]*>(?:(?!\{\/each\})[\s\S])*?\{\/each\}\s*<caption>(假设 Patch \d+ 的梯度得分最高，[^<]+)<\/caption>\s*<\/box>/);
+  if (numberedPatches && numberedPatches[0].includes('${item.n}') && numberedPatches[0].includes('${item.v/')) {
+    const items = [...numberedPatches[1].matchAll(/\{n:(\d+),v:(\d+)\}/g)].map(([, index, value]) => ({index: Number(index), value: Number(value)}));
+    const chart = renderPatchScores(items, numberedPatches[2]);
+    if (chart) return renderMarkdown(source.slice(0, numberedPatches.index)) + chart +
+      renderMarkdown(source.slice(numberedPatches.index + numberedPatches[0].length));
+  }
   const lowBits = source.match(/\{@body const \[pixel,setPixel\]=DIL\.useState\((\d{1,3})\)\}\s*\{@body const bits=Array\.from[^\r\n]*\}\s*<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>(?:(?!<\/card>)[\s\S])*?<caption>(拖动滑块观察变化。[^<]+)<\/caption>\s*<\/card>/);
   if (lowBits && Number(lowBits[1]) <= 255 && lowBits[0].includes('pixel%8===0?0:255') &&
       lowBits[0].includes('Math.round((pixel%8)*255/7)')) {
@@ -531,7 +551,8 @@ function renderMarkdown(source) {
   }
   const patches = source.match(/<card\b[^>]*>\s*\{#each \[(\d+(?:,\d+){5})\] as v,i\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<caption>(示例数据：最终选择 Patch [^<]+)<\/caption>\s*<\/card>/);
   if (patches && patches[0].includes('check-circle-filled')) {
-    const chart = renderPatchScores(patches[1], patches[2]);
+    const items = patches[1].split(',').map((value, i) => ({index: i + 1, value: Number(value)}));
+    const chart = renderPatchScores(items, patches[2]);
     if (chart) return renderMarkdown(source.slice(0, patches.index)) + chart +
       renderMarkdown(source.slice(patches.index + patches[0].length));
   }
