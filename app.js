@@ -306,22 +306,41 @@ function renderArtifactExample(source) {
   return null;
 }
 
-function renderMetricCard(title, data) {
+function parseMetricItems(data, max) {
   const itemPattern = /\{n:\s*("(?:[^"\\]|\\.)*"),\s*v:\s*(\d+(?:\.\d+)?)\}/g;
   const items = [...data.matchAll(itemPattern)];
   if (!items.length || data.replace(itemPattern, '').replace(/[\s,]/g, '')) return null;
-  const bars = [];
-  for (const [, label, numeric] of items) {
-    const value = Number(numeric);
-    if (!Number.isFinite(value) || value > 100) return null;
-    let name;
-    try { name = JSON.parse(label); } catch (_) { return null; }
-    bars.push(`<li${value > 97 ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(name)}</span><span>${value.toFixed(1)}%</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${value}%"></span></div></li>`);
-  }
-  return `<div class="component-chart metric-card"><strong>${escapeHTML(title.trim())}</strong><ul>${bars.join('')}</ul></div>`;
+  try {
+    const values = items.map(([, label, numeric]) => ({name: JSON.parse(label), value: Number(numeric)}));
+    return values.every(({value}) => Number.isFinite(value) && value <= max) ? values : null;
+  } catch (_) { return null; }
+}
+
+function renderMetricCard(title, data) {
+  const items = parseMetricItems(data, 100);
+  if (!items) return null;
+  const bars = items.map(({name, value}) => `<li${value > 97 ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(name)}</span><span>${value.toFixed(1)}%</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${value}%"></span></div></li>`).join('');
+  return `<div class="component-chart metric-card"><strong>${escapeHTML(title.trim())}</strong><ul>${bars}</ul></div>`;
+}
+
+function renderRatingCard(data) {
+  const items = parseMetricItems(data, 5);
+  if (!items || items.some(({value}) => !Number.isInteger(value))) return null;
+  const rows = items.map(({name, value}) => {
+    const segments = '<i class="rating-filled"></i>'.repeat(value) + '<i></i>'.repeat(5 - value);
+    return `<li><span class="rating-name">${escapeHTML(name)}</span><span class="rating-segments" aria-hidden="true">${segments}</span><span class="rating-value">${value}/5</span></li>`;
+  }).join('');
+  return `<ul class="component-box rating-card">${rows}</ul>`;
 }
 
 function renderMarkdown(source) {
+  const ratings = /<box\b[^>]*>\s*\{#each \[([^\r\n]+)\] as d\}\s*<row\b[^>]*>(?:(?!\{\/each\}\s*<\/box>)[\s\S])*?<caption>\{d\.v\}\/5<\/caption>\s*<\/row>\s*\{\/each\}\s*<\/box>/g;
+  for (const match of source.matchAll(ratings)) {
+    if (!match[0].includes('Array.from({length:5})')) continue;
+    const chart = renderRatingCard(match[1]);
+    if (chart) return renderMarkdown(source.slice(0, match.index)) + chart +
+      renderMarkdown(source.slice(match.index + match[0].length));
+  }
   const metrics = /<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*\{#each \[([^\r\n]+)\] as d\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/g;
   for (const match of source.matchAll(metrics)) {
     if (!match[0].includes('d.v.toFixed(1)') || !match[0].includes('width=')) continue;
