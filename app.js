@@ -344,15 +344,98 @@ function renderBarRow(label, value, width, highlighted) {
   return `<li${highlighted ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(label)}</span><span>${value}</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${width}%"></span></div></li>`;
 }
 
-function renderMetricCard(title, data, digits = 1, caption = '') {
+function renderMetricCard(title, data, digits = 1, caption = '', emphasizeMax = false) {
   const items = parseMetricItems(data, 100);
   if (!items) return null;
+  const maximum = Math.max(...items.map(item => item.value));
   const bars = items.map(({name, value}, index) =>
-    renderBarRow(name, value.toFixed(digits) + '%', value, digits === 2 || !title ? index === 0 : value > 97)
+    renderBarRow(name, value.toFixed(digits) + '%', value,
+      emphasizeMax ? value === maximum : digits === 2 || !title ? index === 0 : value > 97)
   ).join('');
   const heading = title ? `<strong>${escapeHTML(title.trim())}</strong>` : '';
   const note = caption ? `<small>${escapeHTML(caption.trim())}</small>` : '';
   return `<div class="component-chart metric-card">${heading}${note}<ul>${bars}</ul></div>`;
+}
+
+function readTemplateArray(source) {
+  if (source.length > 8000 || !source.trim().startsWith('[')) return null;
+  const token = /\s*("(?:[^"\\]|\\.)*"|[a-zA-Z_$][\w$]*|-?(?:\d+(?:\.\d+)?|\.\d+)|[[\]{},:])/gy;
+  const tokens = [];
+  source = source.trim();
+  while (token.lastIndex < source.length) {
+    const match = token.exec(source);
+    if (!match || tokens.length > 1500) return null;
+    tokens.push(match[1]);
+  }
+  const json = tokens.map((part, i) => {
+    if (/^[a-zA-Z_$]/.test(part) && tokens[i + 1] === ':') return JSON.stringify(part);
+    if (/^-?[\d.]/.test(part)) return String(Number(part));
+    return part;
+  }).join(' ');
+  try {
+    const data = JSON.parse(json);
+    return Array.isArray(data) && data.length <= 64 ? data : null;
+  } catch (_) { return null; }
+}
+
+function findTemplateEnd(source, offset, kind) {
+  const delimiters = /\{([#/])(each|if)\b/g;
+  delimiters.lastIndex = offset;
+  const stack = [kind];
+  let match;
+  while ((match = delimiters.exec(source))) {
+    if (match[1] === '#') stack.push(match[2]);
+    else if (stack.pop() !== match[2]) return null;
+    else if (!stack.length && source[delimiters.lastIndex] === '}') {
+      return {start: match.index, end: delimiters.lastIndex + 1};
+    }
+  }
+  return null;
+}
+
+function renderStaticLoop(header, body) {
+  const match = header.match(/^\{#each[ \t]+(.+?)[ \t]+as[ \t]+([a-zA-Z_$][\w$]*)(?:,\s*([a-zA-Z_$][\w$]*))?\}$/);
+  const data = match && readTemplateArray(match[1]);
+  if (!data) return '<p class="template-note">此动态组件暂无法显示。</p>';
+  if (body.length * data.length > 120000) return '<p class="template-note">此组件的数据量过大，暂无法显示。</p>';
+  const [, , variable, indexName] = match;
+  const parts = [];
+  for (const [index, record] of data.entries()) {
+    let unsupported = /\{[#/:@]/.test(body);
+    const resolved = body.replace(/\{([a-zA-Z_$][\w$]*)(?:\.([a-zA-Z_$][\w$]*))?(?:\.toFixed\(([0-6])\))?\}/g, (raw, name, field, digits) => {
+      let value = name === variable ? record : name === indexName ? index : undefined;
+      if (field) value = value && typeof value === 'object' && Object.hasOwn(value, field) ? value[field] : undefined;
+      if (typeof value !== 'string' && typeof value !== 'number') {
+        unsupported = true;
+        return raw;
+      }
+      if (digits !== undefined) {
+        if (typeof value !== 'number') { unsupported = true; return raw; }
+        value = value.toFixed(Number(digits));
+      }
+      return [...String(value)].map(char => `&#${char.codePointAt(0)};`).join('');
+    });
+    if (unsupported || /\{(?!\s*(?:\d+(?:\.\d+)?|true|false)\s*\})/.test(resolved)) {
+      const rows = data.map(entry => entry && typeof entry === 'object' ? Object.values(entry).map(String).join(' · ') : String(entry));
+      return `<div class="template-note"><p>此组件的原始数据</p><ul>${rows.map(row => `<li>${escapeHTML(row)}</li>`).join('')}</ul></div>`;
+    }
+    parts.push(resolved);
+  }
+  return renderMarkdown(parts.join('\n'));
+}
+
+function renderClassProbabilities(values, template) {
+  const probabilities = readTemplateArray('[' + values + ']');
+  const actual = Number(template.match(/\{#if i===(\d+)\}/)?.[1]);
+  const predicted = Number(template.match(/\{:else if i===(\d+)\}/)?.[1]);
+  if (!probabilities?.length || probabilities.some(value => typeof value !== 'number' || value < 0 || value > 1) ||
+      !Number.isInteger(actual) || !Number.isInteger(predicted) || actual >= probabilities.length || predicted >= probabilities.length) return null;
+  return `<ul class="class-probabilities">${probabilities.map((probability, index) => {
+    const percent = Math.round(probability * 100);
+    const kind = index === actual ? 'actual' : index === predicted ? 'predicted' : '';
+    const label = kind === 'actual' ? '真实类别' : kind === 'predicted' ? '预测类别' : '';
+    return `<li class="${kind}"><span>类别 ${index}</span><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${percent}%"></span></div><strong>${percent}%</strong><span class="class-role">${label}</span></li>`;
+  }).join('')}</ul>`;
 }
 
 function renderRatingCard(data) {
@@ -618,6 +701,14 @@ function renderFeatureVector(data) {
 }
 
 function renderMarkdown(source) {
+  const classification = source.match(/<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*\{#each \[([\d., \t]+)\] as p,i\}((?:(?!<\/card>)[\s\S])*?)\{\/each\}((?:(?!<\/card>)[\s\S])*?)<\/card>/);
+  if (classification && classification[3].includes('Math.round(p*100)') &&
+      classification[3].includes('真实类别') && classification[3].includes('预测类别')) {
+    const chart = renderClassProbabilities(classification[2], classification[3]);
+    if (chart) return renderMarkdown(source.slice(0, classification.index)) +
+      `<div class="component-box"><strong>${escapeHTML(classification[1])}</strong>${chart}${renderMarkdown(classification[4])}</div>` +
+      renderMarkdown(source.slice(classification.index + classification[0].length));
+  }
   const gmm = source.match(/\{@body const \[pos,setPos\]=DIL\.useState\((\d{1,3})\)\}\s*\{@body const mix=[^\r\n]*\}\s*\{@body const px=[^\r\n]*\}\s*\{@body const py=[^\r\n]*\}\s*<card\b[^>]*>\s*<title\b[^>]*>GMM 异常检测原理<\/title>(?:(?!<\/card>)[\s\S])*?<caption>(交互式原理示例，[^<]+)<\/caption>\s*<\/card>/);
   if (gmm && Number(gmm[1]) <= 100 && gmm[0].includes('[[27,9,.48],[52,8,.32],[70,6,.20]]') &&
       gmm[0].includes('mix(pos)>=.09') && gmm[0].includes('<slider min={0} max={100} step={1} value={pos}')) {
@@ -702,11 +793,11 @@ function renderMarkdown(source) {
     if (chart) return renderMarkdown(source.slice(0, match.index)) + chart +
       renderMarkdown(source.slice(match.index + match[0].length));
   }
-  const metrics = /<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*(?:<caption>([^<]+)<\/caption>\s*)?\{#each \[([^\r\n]+)\] as d\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/g;
+  const metrics = /<card\b[^>]*>\s*(?:<title\b[^>]*>([^<]+)<\/title>\s*)?(?:<caption>([^<]+)<\/caption>\s*)?\{#each \[([^\r\n]+)\] as (\w+)\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/g;
   for (const match of source.matchAll(metrics)) {
-    const precision = match[0].match(/d\.v\.toFixed\(([12])\)/)?.[1];
-    if (!precision || !match[0].includes('width=')) continue;
-    const chart = renderMetricCard(match[1], match[3], Number(precision), match[2]);
+    const precision = match[0].match(new RegExp(match[4] + '\\.v\\.toFixed\\(([12])\\)'))?.[1];
+    if ((!match[1] && !match[2]) || !precision || !match[0].includes('width=')) continue;
+    const chart = renderMetricCard(match[1] || match[2], match[3], Number(precision), match[1] ? match[2] : '', !match[1]);
     if (chart) return renderMarkdown(source.slice(0, match.index)) + chart +
       renderMarkdown(source.slice(match.index + match[0].length));
   }
@@ -749,16 +840,18 @@ function renderMarkdown(source) {
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
   const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<row gap=\{1\}>\s*\{#each \[(?<pixelNumbers>-?\d{1,6}(?:,\s*-?\d{1,6}){1,15})\] as v\}\s*<box flex=\{1\} background="surface-secondary"[^>]*>\s*(?:\*\*\{v\}\*\*|<title\b[^>]*>\{v\}<\/title>)\s*<\/box>\s*\{\/each\}\s*<\/row>|<row justify="center" gap=\{1\}>\s*\{#each \[(?<featureValues>0\.\d(?:,\s*0\.\d){11})\] as v\}\s*<box width="14px" height="25px" radius="sm" background=\{\x60rgba\(65,130,190,\$\{v\}\)\x60\}\/>\s*\{\/each\}\s*<\/row>|(?<reconstructionLabels><grid columns=\{3\} gap=\{1\}>\s*\{#each \["重建图像 1","重建图像 2","重建图像 3"\] as s\}<grid-item><text size="xs" textAlign="center">\{s\}<\/text><\/grid-item>\{\/each\}\s*<\/grid>)|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
-  if (!tags.test(source)) return renderPlainMarkdown(source);
-  tags.lastIndex = 0;
+  const templateTags = /(?<templateEach>\{#each[ \t]+[^\r\n]*?[ \t]+as[ \t]+\w+(?:,\s*\w+)?\})|(?<templateIf>\{#if[ \t]+[^\r\n}]+\})/;
+  const tokens = new RegExp(tags.source + '|' + templateTags.source, tags.flags);
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
   const stack = [];
   let html = '';
   let offset = 0;
-  for (const match of source.matchAll(tags)) {
+  let match;
+  while ((match = tokens.exec(source))) {
     const raw = match[0];
     if (match[1]) continue;
-    const name = raw.match(/^<\/?([\w-]+)/)[1].toLowerCase();
+    const name = raw.match(/^<\/?([\w-]+)/)?.[1].toLowerCase();
+    if (stack[stack.length - 1] === 'codeblock' && !/^<\/codeblock\s*>$/i.test(raw)) continue;
     // Let Markdown parse a pipe-delimited table row as a unit.
     if (name === 'badge' || name === 'text') {
       const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
@@ -767,7 +860,15 @@ function renderMarkdown(source) {
       if (line.startsWith('|') && line.endsWith('|')) continue;
     }
     if (match.index > offset && source.slice(offset, match.index).trim()) html += stack[stack.length - 1] === 'codeblock' ? escapeHTML(source.slice(offset, match.index).replace(/^\n|\n$/g, '')) : stack.length ? renderComponentText(source.slice(offset, match.index)) : renderPlainMarkdown(source.slice(offset, match.index));
-    if (match.groups.pixelNumbers) {
+    if (match.groups.templateEach || match.groups.templateIf) {
+      const boundary = findTemplateEnd(source, tokens.lastIndex, match.groups.templateEach ? 'each' : 'if');
+      if (boundary) {
+        html += match.groups.templateEach ? renderStaticLoop(raw, source.slice(tokens.lastIndex, boundary.start)) :
+          '<p class="template-note">此条件组件暂无法显示。</p>';
+        offset = tokens.lastIndex = boundary.end;
+        continue;
+      }
+    } else if (match.groups.pixelNumbers) {
       html += renderNumberSequence(match.groups.pixelNumbers, raw);
     } else if (match.groups.featureValues) {
       html += renderFeatureVector(match.groups.featureValues);
@@ -784,7 +885,7 @@ function renderMarkdown(source) {
     } else if (name === 'cite') {
       // Citation targets in shared content are internal IDs, not public links.
     } else if (name === 'asyncimage') {
-      // Only a search query is shared, with no image URL to render.
+      if (/\bgroup=/.test(raw)) html += '<span class="template-note">原分享未提供图片文件</span>';
     } else if (name === 'icon') {
       const icon = raw.match(/\bname="([\w-]+)"/)?.[1];
       html += `<span class="component-icon" aria-hidden="true">${icons[icon] || '•'}</span>`;
@@ -802,6 +903,7 @@ function renderMarkdown(source) {
     } else {
       const classes = [`component-${name}`];
       if (name === 'card') classes.push('component-box');
+      const columns = name === 'grid' ? raw.match(/\bcolumns=\{([1-4])\}/)?.[1] : null;
       if (/\b(?:align|justify)="center"/.test(raw)) classes.push('component-center');
       if (/\bbackground="surface-secondary"/.test(raw)) classes.push('component-muted');
       if (/\bbackground="rgba\(42,110,190/.test(raw)) classes.push('component-blue');
@@ -810,7 +912,7 @@ function renderMarkdown(source) {
       if (name === 'text' && /\bsize="xs"/.test(raw)) classes.push('component-small');
       if (name === 'text' && /\bcolor="secondary"/.test(raw)) classes.push('component-secondary');
       if (name === 'badge' && /\bcolor="success"/.test(raw)) classes.push('component-success');
-      html += `<div class="${classes.join(' ')}">`;
+      html += `<div class="${classes.join(' ')}"${columns ? ` style="--component-columns:${columns}"` : ''}>`;
       if (/\/\s*>$/.test(raw)) html += '</div>';
       else stack.push(name);
     }
