@@ -642,6 +642,16 @@ function answerSections() {
   return candidates.filter(heading => Number(heading.tagName[1]) === level);
 }
 
+function turnSummary(blocks, markdown) {
+  const text = textOf(blocks).trim();
+  if (!markdown) return text.slice(0, 27);
+
+  const preview = document.createElement('template');
+  const source = text.slice(0, 512).replace(/([^\s\n][ \t]+)#{2,6}[ \t]+(?=\S)/g, '$1');
+  preview.innerHTML = marked.parse(source);
+  return preview.content.textContent.replace(/\s+/g, ' ').trim().slice(0, 27);
+}
+
 function renderList() {
   const doc = docs[activeDoc];
   if (!doc) return;
@@ -652,7 +662,7 @@ function renderList() {
   const expanded = expandedTurn === doc.turns[selected] && sections.length > 0;
   $('count').textContent = query ? `找到 ${matches.length} 轮` : `共 ${doc.turns.length} 轮`;
   $('turns').innerHTML = matches.length ? matches.map(({turn, index}) => {
-    const summary = textOf(turn.question).slice(0, 27) || (turn.question.some(b => b.type === 'attachment') ? '附件提问' : '图片提问');
+    const summary = turnSummary(turn.question, doc.type === 'link') || (turn.question.some(b => b.type === 'attachment') ? '附件提问' : '图片提问');
     const hasImage = turn.question.some(b => b.type === 'image' || b.type === 'missing-image') || turn.answer.some(b => b.type === 'image' || b.type === 'missing-image');
     const active = selected === index;
     const expandable = active && sections.length > 0;
