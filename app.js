@@ -347,7 +347,77 @@ function renderSpatialExample() {
   return `<div class="artifact-columns artifact-spatial"><div class="artifact-column"><strong>原始图像</strong>${original}</div><div class="artifact-column"><strong>像素级映射</strong>${mapped}</div><div class="artifact-column"><strong>随机打乱像素</strong>${shuffled}</div></div>`;
 }
 
+function pixelMapping(value) {
+  const normalized = value / 256;
+  const rounded = Math.round(normalized * 100) / 100;
+  const approximate = rounded * 256;
+  return {normalized, rounded, approximate, result: value - approximate};
+}
+
+function renderPixelCalculator(initial, caption) {
+  const points = Array.from({length: 256}, (_, value) =>
+    `${(25 + value / 255 * 285).toFixed(2)},${(62.5 - pixelMapping(value).result * 38).toFixed(2)}`
+  ).join(' ');
+  return `<section class="component-box pixel-calculator">
+    <label><span class="pixel-calculator-label">原始像素值 <strong data-pixel="value">${initial}</strong></span>
+      <input type="range" min="0" max="255" step="1" value="${initial}">
+    </label>
+    <div class="pixel-calculator-scale" aria-hidden="true"><span>0</span><span>128</span><span>255</span></div>
+    <dl><div><dt>除以 256</dt><dd data-pixel="normalized"></dd></div>
+      <div><dt>保留两位小数</dt><dd data-pixel="rounded"></dd></div>
+      <div><dt>乘以 256</dt><dd data-pixel="approximate"></dd></div>
+    </dl>
+    <div>最终映射结果</div><strong class="pixel-result" data-pixel="result"></strong>
+    <div class="pixel-equation" data-pixel="equation"></div>
+    <svg class="component-diagram pixel-diagram" viewBox="0 0 320 135" role="img" aria-label="像素值与固定映射结果的变化曲线">
+      <path d="M25 10 V115 H310" fill="none" stroke="currentColor" stroke-opacity=".4"/>
+      <path d="M25 62.5 H310" stroke="currentColor" stroke-opacity=".15" stroke-dasharray="4 3"/>
+      <polyline points="${points}" stroke="#6489b6" fill="none"/>
+      <line y1="10" y2="115" stroke="#b5641e" stroke-dasharray="3 3"/>
+      <circle r="4" fill="#b5641e"/>
+      <g font-size="9" fill="currentColor">
+        <text x="2" y="17">1.28</text><text x="13" y="66">0</text><text x="0" y="114">−1.28</text>
+        <text x="25" y="129">0</text><text x="160" y="129">128</text><text x="291" y="129">255</text>
+      </g>
+    </svg>
+    <div class="component-caption"><p>${escapeHTML(caption.trim())}</p></div>
+  </section>`;
+}
+
+function bindPixelCalculators(root) {
+  root.querySelectorAll('.pixel-calculator').forEach(calculator => {
+    const slider = calculator.querySelector('input');
+    const fields = Object.fromEntries([...calculator.querySelectorAll('[data-pixel]')].map(node => [node.dataset.pixel, node]));
+    const line = calculator.querySelector('line');
+    const point = calculator.querySelector('circle');
+    const update = () => {
+      const value = slider.valueAsNumber;
+      const {normalized, rounded, approximate, result} = pixelMapping(value);
+      fields.value.textContent = value;
+      fields.normalized.textContent = normalized.toFixed(8);
+      fields.rounded.textContent = rounded.toFixed(2);
+      fields.approximate.textContent = approximate.toFixed(2);
+      fields.result.textContent = result.toFixed(2);
+      fields.equation.textContent = `${value} − ${approximate.toFixed(2)} = ${result.toFixed(2)}`;
+      const x = (25 + value / 255 * 285).toFixed(2);
+      line.setAttribute('x1', x);
+      line.setAttribute('x2', x);
+      point.setAttribute('cx', x);
+      point.setAttribute('cy', (62.5 - result * 38).toFixed(2));
+    };
+    slider.addEventListener('input', update);
+    update();
+  });
+}
+
 function renderMarkdown(source) {
+  const calculator = source.match(/\{@body const \[v,setV\]=DIL\.useState\((\d{1,3})\)\}\s*\{@body const r=Math\.round\(v\/256\*100\)\/100\}\s*\{@body const q=r\*256\}\s*<card\b[^>]*>(?:(?!<\/card>)[\s\S])*?<\/svg>\s*<caption>([^<]+)<\/caption>\s*<\/card>/);
+  if (calculator && Number(calculator[1]) <= 255 &&
+      calculator[0].includes('<slider min={0} max={255} step={1} value={v}')) {
+    return renderMarkdown(source.slice(0, calculator.index)) +
+      renderPixelCalculator(Number(calculator[1]), calculator[2]) +
+      renderMarkdown(source.slice(calculator.index + calculator[0].length));
+  }
   const spatial = source.match(/<grid\b[^>]*>\s*\{#each \["原始图像","像素级映射","随机打乱像素"\] as name,n\}(?:(?!<\/grid>)[\s\S])*?<\/grid-item>\s*\{\/each\}\s*<\/grid>/);
   if (spatial && spatial[0].includes('Math.sin(i*18.39)')) {
     return renderMarkdown(source.slice(0, spatial.index)) + renderSpatialExample() +
@@ -612,6 +682,7 @@ function render() {
     update();
   });
   bindChecklists(document);
+  bindPixelCalculators(document);
   document.querySelectorAll('.research-survey').forEach(survey => survey.querySelector('.survey-submit').addEventListener('click', () => {
     const output = survey.querySelector('.survey-prompt');
     if (survey.classList.contains('focus-survey')) {
