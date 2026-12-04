@@ -306,7 +306,29 @@ function renderArtifactExample(source) {
   return null;
 }
 
+function renderMetricCard(title, data) {
+  const itemPattern = /\{n:\s*("(?:[^"\\]|\\.)*"),\s*v:\s*(\d+(?:\.\d+)?)\}/g;
+  const items = [...data.matchAll(itemPattern)];
+  if (!items.length || data.replace(itemPattern, '').replace(/[\s,]/g, '')) return null;
+  const bars = [];
+  for (const [, label, numeric] of items) {
+    const value = Number(numeric);
+    if (!Number.isFinite(value) || value > 100) return null;
+    let name;
+    try { name = JSON.parse(label); } catch (_) { return null; }
+    bars.push(`<li${value > 97 ? ' class="metric-highlight"' : ''}><div class="metric-label"><span>${escapeHTML(name)}</span><span>${value.toFixed(1)}%</span></div><div class="metric-track" aria-hidden="true"><span class="component-chart-bar" style="width:${value}%"></span></div></li>`);
+  }
+  return `<div class="component-chart metric-card"><strong>${escapeHTML(title.trim())}</strong><ul>${bars.join('')}</ul></div>`;
+}
+
 function renderMarkdown(source) {
+  const metrics = /<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>\s*\{#each \[([^\r\n]+)\] as d\}(?:(?!<\/card>)[\s\S])*?\{\/each\}\s*<\/card>/g;
+  for (const match of source.matchAll(metrics)) {
+    if (!match[0].includes('d.v.toFixed(1)') || !match[0].includes('width=')) continue;
+    const chart = renderMetricCard(match[1], match[2]);
+    if (chart) return renderMarkdown(source.slice(0, match.index)) + chart +
+      renderMarkdown(source.slice(match.index + match[0].length));
+  }
   const artifactExample = renderArtifactExample(source);
   if (artifactExample) {
     return renderMarkdown(source.slice(0, artifactExample.start)) + artifactExample.html +
