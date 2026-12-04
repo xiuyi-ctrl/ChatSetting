@@ -523,6 +523,15 @@ function renderPatchScores(items, caption) {
   return `<figure class="component-chart metric-card patch-scores"><ul>${rows}</ul><figcaption>${escapeHTML(caption.trim())}</figcaption></figure>`;
 }
 
+function renderNumberSequence(sequence, template) {
+  const danger = template.includes('v===0?"danger"') ? value => value === 0 :
+    template.includes('v<0?"danger"') ? value => value < 0 : () => false;
+  const values = sequence.split(',').map(value => value.trim());
+  return `<ol class="pixel-number-sequence" aria-label="像素数值序列">${values.map(value =>
+    `<li${danger(Number(value)) ? ' class="pixel-number-emphasis"' : ''}>${value}</li>`
+  ).join('')}</ol>`;
+}
+
 function renderMarkdown(source) {
   const moduleBars = source.match(/<box\b[^>]*>\s*\{#each \[([^\r\n]+)\] as item,i\}\s*<box gap=\{1\}>\s*<row>\s*<text weight=\{i===0\?"medium":"normal"\}>\{item\.name\}<\/text>\s*<spacer\/>\s*\*\*\{item\.v\.toFixed\(1\)\}%\*\*(?:(?!\{\/each\})[\s\S])*?\{\/each\}\s*<\/box>/);
   if (moduleBars && moduleBars[0].includes('width={`${item.v}%`}')) {
@@ -647,7 +656,7 @@ function renderMarkdown(source) {
     if (filter) return renderMarkdown(source.slice(0, filterStart)) + filter +
       (filterEnd < 0 ? '' : renderMarkdown(source.slice(filterEnd)));
   }
-  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
+  const tags = /^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*(?=\r?$)|<row gap=\{1\}>\s*\{#each \[(?<pixelNumbers>-?\d{1,6}(?:,\s*-?\d{1,6}){1,15})\] as v\}\s*<box flex=\{1\} background="surface-secondary"[^>]*>\s*(?:\*\*\{v\}\*\*|<title\b[^>]*>\{v\}<\/title>)\s*<\/box>\s*\{\/each\}\s*<\/row>|<svg\b[^>]*>[\s\S]*?<\/svg\s*>|<\/?(?:box|card|grid|grid-item|row|text|list|list-item|CodeBlock|WritingBlock|badge|title|caption|divider|icon|Chart|Cite|AsyncImage)\b[^>]*>/gim;
   if (!tags.test(source)) return renderPlainMarkdown(source);
   tags.lastIndex = 0;
   const icons = {'arrow-down': '↓', image: '▧', waves: '≋', camera: '▣'};
@@ -666,7 +675,9 @@ function renderMarkdown(source) {
       if (line.startsWith('|') && line.endsWith('|')) continue;
     }
     if (match.index > offset && source.slice(offset, match.index).trim()) html += stack[stack.length - 1] === 'codeblock' ? escapeHTML(source.slice(offset, match.index).replace(/^\n|\n$/g, '')) : stack.length ? renderComponentText(source.slice(offset, match.index)) : renderPlainMarkdown(source.slice(offset, match.index));
-    if (raw.startsWith('</')) {
+    if (match.groups.pixelNumbers) {
+      html += renderNumberSequence(match.groups.pixelNumbers, raw);
+    } else if (raw.startsWith('</')) {
       if (stack[stack.length - 1] === name) { stack.pop(); html += name === 'codeblock' ? '</code></pre>' : name === 'list' ? '</ol>' : name === 'list-item' ? '</li>' : '</div>'; }
     } else if (name === 'svg') {
       html += renderSharedDiagram(raw) || '<div class="component-caption">此示意图暂无法显示</div>';
