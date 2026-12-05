@@ -1,44 +1,89 @@
-# 对话拾页
+# 对话拾页 · ChatSetting
 
-本地运行的对话浏览器。支持上传 `.docx` 文档，或粘贴公开的 ChatGPT / DeepSeek 分享链接。Word 文档按 `A：` / `B：` 标记拆分，支持横线或空段落分隔；分享链接按用户和助手消息配对，并按 Markdown 格式显示回答及 LaTeX 公式。Word 和 DeepSeek 来源保留可获取的图片；DeepSeek 分享中的搜索引用显示为来源链接，单个不超过 10 MB、单次导入累计不超过 50 MB 的上传文件可在应用中下载，Markdown 和文本文件还可直接预览；ChatGPT 分享消息中的图片若无法公开下载，会在所属轮次显示原分享页入口。
+[![Web](https://img.shields.io/badge/Web-Python-3776AB?logo=python&logoColor=white)](#本地运行)
+[![Android](https://img.shields.io/badge/Android-APK-3DDC84?logo=android&logoColor=white)](#android)
+[![浏览器扩展](https://img.shields.io/badge/Extension-Chrome%20%2F%20Edge-4285F4?logo=googlechrome&logoColor=white)](#chatgpt-图片导入)
 
-推荐使用 [AB_conversation_template_v2.docx](AB_conversation_template_v2.docx)：每轮的 `A：` 和 `B：` 是独立、加粗、16 磅的固定样式段落，正文写在其下。复制整组标记和内容即可增加轮次。解析器会优先识别这种样式，避免把正文里的 A/B 格式示例误认作新轮次。
+对话拾页是一个个人对话阅读器。把 Word 文档或公开的 ChatGPT、DeepSeek 分享链接导入工作空间，按问答轮次和回答标题浏览长对话。
 
-## 启动
+[打开网页版](https://chatsetting.onrender.com) · [下载 Word 模板](AB_conversation_template_v2.docx) · [Android 构建](#android)
 
-在本目录执行：
+网页版供个人使用，需要站点密码。也可以在电脑本地运行，或安装 Android APK。
+
+## 功能
+
+- **整理与导航** — 切换、重命名和删除对话，搜索当前对话，展开轮次中的大标题并跳转，使用上一轮、下一轮和一键回顶部。
+- **图文阅读** — 展示 Markdown、表格、代码块、LaTeX 公式和支持的 SVG 示意图。已导入的图片可点开查看。
+- **保留原文入口** — ChatGPT 图片无法读取时，在对应轮次提供原分享页入口。部分示意图依赖原页面的交互组件，显示效果取决于分享数据。
+- **保存阅读进度** — 网页将导入记录和阅读位置保存在当前浏览器的站点数据中。不同域名、浏览器或设备分别保存。
+
+## 导入方式
+
+| 来源 | 操作与说明 |
+| --- | --- |
+| Word `.docx` | 上传 A/B 格式文档。可使用仓库里的 Word 模板，保留独立的 `A：` 提问和 `B：` 回答标记，正文写在标记下方。复制整组即可增加轮次。 |
+| ChatGPT | 粘贴 `https://chatgpt.com/share/…` 公开分享链接。遇到需要登录才能查看的图片，电脑端可尝试使用扩展。 |
+| DeepSeek | 粘贴 `https://chat.deepseek.com/share/…` 公开分享链接。支持可获取的图片、搜索引用和附件。可读取的 Markdown 与文本附件支持预览，附件下载限单个 10 MB、每次导入累计 50 MB。 |
+
+## 本地运行
+
+在仓库根目录执行：
 
 ```powershell
+python -m pip install -r requirements.txt
 python server.py
 ```
 
-然后打开 <http://127.0.0.1:8765/interface-sample.html>。可上传 Word 文件，也可粘贴 ChatGPT / DeepSeek 分享链接并点击“导入链接”。每个来源显示在左侧工作空间，点击即可切换、重命名标题或删除；中间栏显示当前来源的轮次。手机界面可用顶部铅笔按钮重命名当前对话。支持轮次搜索、上一轮/下一轮和图片放大。若本地放有 `sample.docx`，首次打开页面时会显示该示例；它不会提交到仓库。
+打开 <http://127.0.0.1:8765/interface-sample.html>，点击导入文档或导入链接。本地服务只监听本机地址。若根目录有 `sample.docx`，首次打开空工作空间时可以显示示例。
 
-仅监听本机地址；上传内容在内存中解析，不写入服务器文件。浏览器会在本机保存导入结果和阅读位置，刷新页面后恢复；清除该站点的浏览器数据会移除这些记录。链接导入依赖两家服务当前的公开分享数据接口；接口可能变化，工作空间受限的链接也可能无法读取。
+## ChatGPT 图片导入
 
-### 从 ChatGPT 分享页导入图片（电脑 Edge / Chrome）
+电脑端使用 [Chrome / Edge 扩展](chrome-extension)，在登录 ChatGPT 的浏览器中导入当前分享页。
 
-普通链接导入无法读取需要登录的 ChatGPT 图片。`chrome-extension` 文件夹中的 Manifest V3 扩展也可直接在 Microsoft Edge 加载，在你已登录的分享页尝试读取图片：
+1. 打开 `chrome://extensions` 或 `edge://extensions`，开启开发者模式，加载仓库中的 `chrome-extension` 文件夹。
+2. 打开要导入的 ChatGPT 分享页。导入本地版时先运行 `python server.py`。导入云端版时，在同一浏览器窗口保留已登录的 [对话拾页](https://chatsetting.onrender.com) 标签页。
+3. 点击扩展图标，选择「本地对话拾页」或「云端对话拾页」，然后点击「导入当前分享页」。
+4. 查看导入结果，点击「打开对话拾页」。图片读取失败时，可以沿对应轮次里的链接返回原分享页。
 
-1. 重新启动 `python server.py`，并在 Edge 打开 `edge://extensions`（Chrome 则打开 `chrome://extensions`），开启“开发人员模式”。
-2. 点击“加载解压缩的扩展”，选择本仓库的 `chrome-extension` 文件夹；Chrome 中对应按钮为“加载已解压的扩展程序”。
-3. 在加载扩展的浏览器中登录 ChatGPT，打开或刷新分享链接，确认页面里的图片已经显示。在扩展里选择「本地对话拾页」。
-4. 点击扩展图标，选择“导入当前分享页”。查看导入结果后，点击“打开对话拾页”。
+扩展在手动点击导入时读取当前分享页。它会尝试获取图片数据，必要时读取预览区域。图片能否读取取决于登录状态和原分享页。
 
-扩展只在你点击按钮后读取当前分享页，并将该页对话与图片发送到本机 `127.0.0.1:8765`。它不会发送登录 Cookie。扩展会尝试读取图片原数据，失败时打开大图预览后截取；若仍无法读取，图片会保留原分享页入口，扩展会报告未读取的数量。多图自动预览曾用包含两张图片的分享链接在 Chrome 中验证；Edge 仍需用实际分享页验证，ChatGPT 页面结构变化后也可能需要调整。
+## 部署到 Render
 
-## 从 GitHub 部署个人网页版
+1. 在 [Render 控制台](https://dashboard.render.com/) 新建 **Blueprint**，连接 GitHub 仓库，选择包含 [render.yaml](render.yaml) 的分支。
+2. 为 `CHATSETTING_PASSWORD` 设置至少 16 个字符的独立密码。
+3. 部署后访问分配的 HTTPS 地址，在登录框输入用户名 `owner` 和上一步设置的密码。
 
-1. 登录 [Render 控制台](https://dashboard.render.com/)，选择 **New → Blueprint**，连接 GitHub 仓库并选择 main 分支中的 render.yaml。
-2. 在 Render 设置 CHATSETTING_PASSWORD，使用至少 16 个字符的独立密码。
-3. 部署完成后，打开 Render 分配的 HTTPS 地址。浏览器弹出登录框时，用户名填 owner，密码填上一步设定的值。
+Render 运行 `hosted.py`。浏览器会按域名单独保存对话，换域名后可重新导入已有来源。仓库扩展的云端目标已配置为 `chatsetting.onrender.com`。
 
-网站支持 Word 上传和公开分享链接导入。已有记录保存在原浏览器站点中，访问新域名需要重新导入。
+## Android
 
-Chrome / Edge 扩展 0.2.2 可将支持的 ChatGPT 图片导入 [云端对话拾页](https://chatsetting.onrender.com)。在同一个浏览器窗口保留已登录的对话拾页标签，再打开 ChatGPT 分享页，从扩展中选择「云端对话拾页」并导入。扩展通过已登录的网页提交，没有单独的密码设置。
+Android 版可独立导入 Word 文档和公开分享链接。ChatGPT 缺图时，可从手机相册补选已保存的图片。
 
-## Android APK
+在安装了 JDK 17 和 Android SDK 36 的 Windows 环境中，从仓库根目录执行：
 
-调试安装包位于 `android/app/build/outputs/apk/debug/app-debug.apk`。安装后可在手机上独立导入 Word 文档，或联网导入公开 ChatGPT / DeepSeek 分享链接，无需启动电脑上的 Python 服务。手机端会尝试下载 ChatGPT 分享图片；若图片需要登录而无法下载，可在缺图位置点击“从手机选择图片补全”，从相册选取已保存的原图。APK 不包含本地 `sample.docx`。目前为调试签名版本；正式发布需配置发布签名，并在真机验证文件选择、链接导入、图片和公式。
+```powershell
+cd android
+.\gradlew.bat :app:assembleDebug
+```
 
-已安装 Android SDK 与 Gradle 时，在 `android` 目录运行 `gradlew.bat assembleDebug` 可重新构建。构建前会自动同步网页脚本、样式、公式资源和空白模板。
+生成的调试签名 APK 位于 `android/app/build/outputs/apk/debug/app-debug.apk`，支持 Android 8.0（API 26）及以上。构建时会自动同步网页脚本、样式、公式资源和 Word 模板。
+
+## 验证
+
+```powershell
+python -m unittest test_parser.py test_rendering.py
+```
+
+导入测试覆盖对话和附件解析。浏览器渲染测试使用本机的 Chrome 或 Chromium，验证导入内容的显示。
+
+## 项目标签
+
+| 建议的 GitHub Topic | 说明 |
+| --- | --- |
+| `chatgpt` | 导入 ChatGPT 公开分享对话及可读取的图片。 |
+| `deepseek` | 导入 DeepSeek 分享对话、引用和附件。 |
+| `conversation-reader` | 按轮次和标题查看长对话。 |
+| `markdown` | 展示富文本、表格、代码、公式及支持的示意图。 |
+| `docx` | 解析使用 A/B 标记的 Word 对话文档。 |
+| `browser-extension` | 从浏览器当前分享页读取对话与图片。 |
+| `android` | 提供可独立运行的 Android 阅读器。 |
