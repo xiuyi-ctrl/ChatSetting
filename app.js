@@ -1283,12 +1283,146 @@ function turnSummary(blocks, markdown) {
   return preview.content.textContent.replace(/\s+/g, ' ').trim().slice(0, 27);
 }
 
+function searchPattern(query) {
+  const spelling = query.split(/\s+/).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(spelling.join('\\s+'), 'giu');
+}
+
+function highlightSearchSnippet(text, query) {
+  if (!query) return escapeHTML(text);
+  let html = '';
+  let end = 0;
+  for (const match of text.matchAll(searchPattern(query))) {
+    html += escapeHTML(text.slice(end, match.index)) + '<mark>' + escapeHTML(match[0]) + '</mark>';
+    end = match.index + match[0].length;
+  }
+  return html + escapeHTML(text.slice(end));
+}
+
+function highlightReadingSearch(query) {
+  for (const root of [$('question'), $('answer')]) {
+    for (const mark of root.querySelectorAll('mark[data-search-hit]')) {
+      const parent = mark.parentNode;
+      mark.replaceWith(...mark.childNodes);
+      parent.normalize();
+    }
+    if (!query) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+        if (node.matches('.katex-mathml, svg, [hidden]')) return NodeFilter.FILTER_REJECT;
+        return node.tagName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      }
+    });
+    let text = '';
+    let block;
+    const nodes = [];
+    while (walker.nextNode()) {
+      const node = walker.currentNode;
+      if (node.nodeType !== Node.TEXT_NODE) { text += '\n'; continue; }
+      const container = node.parentElement.closest('p, div, li, pre, td, th, h1, h2, h3, h4, h5, h6');
+      if (block !== container && text) text += '\n';
+      block = container;
+      nodes.push({node, start: text.length, end: text.length + node.length});
+      text += node.data;
+    }
+    const matches = [...text.matchAll(searchPattern(query))];
+    let index = matches.length - 1;
+    for (const {node, start, end} of nodes.reverse()) {
+      while (index >= 0 && matches[index].index < end) {
+        const match = matches[index];
+        const matchEnd = match.index + match[0].length;
+        if (matchEnd <= start) break;
+        const range = document.createRange();
+        range.setStart(node, Math.max(0, match.index - start));
+        range.setEnd(node, Math.min(end, matchEnd) - start);
+        const mark = document.createElement('mark');
+        mark.dataset.searchHit = '';
+        range.surroundContents(mark);
+        if (match.index < start) break;
+        index--;
+      }
+    }
+  }
+}
+
+function revealReadingSearch() {
+  const pane = document.querySelector('.main');
+  const hit = pane.querySelector('mark[data-search-hit]');
+  pane.scrollTop = 0;
+  if (hit) pane.scrollTop = hit.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+}
+
+function renderWorkspaceSearch(query) {
+  const results = [];
+  docs.forEach((doc, docIndex) => {
+    const title = doc.title || doc.filename;
+    if (title.toLowerCase().includes(query) && doc.turns.length) {
+      results.push({docIndex, title, index: 0, preview: '标题匹配 · 打开第 1 轮'});
+    }
+    doc.turns.forEach((turn, index) => {
+      for (const [blocks, label] of [[turn.question, '提问'], [turn.answer, '回答']]) {
+        const text = textOf(blocks).replace(/\s+/g, ' ');
+        const position = text.toLowerCase().indexOf(query);
+        if (position < 0) continue;
+        const start = Math.max(0, position - 18);
+        const end = Math.min(text.length, position + Math.min(query.length, 40) + 28);
+        const excerpt = `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+        results.push({docIndex, title, index, preview: `${label} · ${excerpt}`});
+        break;
+      }
+    });
+  });
+  $('count').textContent = `找到 ${results.length} 条结果`;
+  const list = $('turns');
+  list.innerHTML = results.map(({docIndex, title, index, preview}) =>
+    `<button type="button" class="turn search-result" data-doc="${docIndex}" data-index="${index}"><b>${highlightSearchSnippet(title, query)}</b><small>第 ${index + 1} 轮 · ${highlightSearchSnippet(preview, query)}</small></button>`
+  ).join('') || '<div class="empty">全部对话中没有找到匹配内容</div>';
+  list.querySelectorAll('.search-result').forEach(button => button.addEventListener('click', event => {
+    activeDoc = Number(button.dataset.doc);
+    selected = Number(button.dataset.index);
+    docs[activeDoc].selected = selected;
+    expandedTurn = null;
+    const scrollTop = list.scrollTop;
+    updateWorkspace();
+    render();
+    list.scrollTop = scrollTop;
+    setMobileView('read');
+    $('heading').tabIndex = -1;
+    if (event.detail === 0) $('heading').focus({preventScroll: true});
+    revealReadingSearch();
+    savePosition();
+  }));
+}
+
+function bookmarkButton(doc, index, sections, section = -1) {
+  const heading = sections[section]?.textContent.trim() || '';
+  const occurrence = sections.slice(0, section).filter(item => item.textContent.trim() === heading).length;
+  const saved = doc.bookmarks?.some(item => item.turn === index && item.heading === heading && item.occurrence === occurrence);
+  return `<button type="button" class="bookmark-target" data-bookmark-turn="${index}" data-bookmark-section="${section}" aria-label="${saved ? '编辑书签和笔记' : '添加书签和笔记'}" title="${saved ? '编辑书签和笔记' : '添加书签和笔记'}">${saved ? '★' : '☆'}</button>`;
+}
+
+function revealSection(heading) {
+  setMobileView('read');
+  const pane = document.querySelector('.main');
+  if (!heading) { pane.scrollTop = 0; return; }
+  heading.tabIndex = -1;
+  heading.focus({preventScroll: true});
+  pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
+}
+
 function renderList() {
   const doc = docs[activeDoc];
   if (!doc) return;
-  const query = $('search').value.trim().toLowerCase();
+  const query = $('search').value.trim().replace(/\s+/g, ' ').toLowerCase();
+  highlightReadingSearch(query);
+  $('turnsLabel').textContent = query ? '搜索结果' : '全部轮次';
+  if (query && $('searchScope').value === 'workspace') {
+    renderWorkspaceSearch(query);
+    return;
+  }
   const matches = doc.turns.map((turn, index) => ({turn, index}))
-    .filter(({turn}) => (textOf(turn.question) + ' ' + textOf(turn.answer)).toLowerCase().includes(query));
+    .filter(({turn}) => (textOf(turn.question) + ' ' + textOf(turn.answer)).replace(/\s+/g, ' ').toLowerCase().includes(query));
   const sections = answerSections();
   const expanded = expandedTurn === doc.turns[selected] && sections.length > 0;
   $('count').textContent = query ? `找到 ${matches.length} 轮` : `共 ${doc.turns.length} 轮`;
@@ -1298,14 +1432,14 @@ function renderList() {
     const active = selected === index;
     const expandable = active && sections.length > 0;
     const outline = active && expanded ? `<div class="turn-outline" aria-label="本轮章节"><button type="button" data-section="-1">查看整轮</button>${sections.map((heading, section) =>
-      `<button type="button" data-section="${section}">${escapeHTML(heading.textContent.trim())}</button>`
+      `<div class="bookmark-section"><button type="button" data-section="${section}">${escapeHTML(heading.textContent.trim())}</button>${bookmarkButton(doc, index, sections, section)}</div>`
     ).join('')}</div>` : '';
-    return `<button class="turn ${active ? 'active' : ''}${expandable ? ' has-outline' : ''}" data-index="${index}"${expandable ? ` aria-expanded="${expanded}"` : ''}><span class="num">${String(index + 1).padStart(2, '0')}</span><b>${escapeHTML(summary)}</b><small>${turn.warnings.length ? escapeHTML(turn.warnings.join('、')) : '完整问答'}${hasImage ? '<span class="pill">图片</span>' : ''}</small></button>${outline}`;
+    return `<div class="bookmark-turn"><button class="turn ${active ? 'active' : ''}${expandable ? ' has-outline' : ''}" data-index="${index}"${expandable ? ` aria-expanded="${expanded}"` : ''}><span class="num">${String(index + 1).padStart(2, '0')}</span><b>${highlightSearchSnippet(summary, query)}</b><small>${turn.warnings.length ? escapeHTML(turn.warnings.join('、')) : '完整问答'}${hasImage ? '<span class="pill">图片</span>' : ''}</small></button>${bookmarkButton(doc, index, [])}</div>${outline}`;
   }).join('') : '<div class="empty">没有找到匹配的轮次</div>';
   $('turns').querySelectorAll('.turn').forEach(button => button.addEventListener('click', event => {
     const index = Number(button.dataset.index);
     const turn = doc.turns[index];
-    if (index === selected && sections.length) {
+    if (!query && index === selected && sections.length) {
       expandedTurn = expanded ? null : turn;
       renderList();
       if (event.detail === 0) $('turns').querySelector('.turn.active').focus({preventScroll: true});
@@ -1315,21 +1449,18 @@ function renderList() {
     doc.selected = selected;
     expandedTurn = turn;
     render();
-    document.querySelector('.main').scrollTop = 0;
-    if (!answerSections().length) setMobileView('read');
+    if (query || !answerSections().length) setMobileView('read');
+    revealReadingSearch();
     savePosition();
   }));
-  $('turns').querySelectorAll('[data-section]').forEach(button => button.addEventListener('click', () => {
-    setMobileView('read');
-    const pane = document.querySelector('.main');
-    const heading = sections[Number(button.dataset.section)];
-    if (!heading) {
-      pane.scrollTop = 0;
-      return;
-    }
-    heading.tabIndex = -1;
-    heading.focus({preventScroll: true});
-    pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
+  $('turns').querySelectorAll('[data-section]').forEach(button => button.addEventListener('click', () => revealSection(sections[Number(button.dataset.section)])));
+  $('turns').querySelectorAll('[data-bookmark-turn]').forEach(button => button.addEventListener('click', () => {
+    const turn = Number(button.dataset.bookmarkTurn);
+    const section = Number(button.dataset.bookmarkSection);
+    const heading = sections[section]?.textContent.trim() || '';
+    const occurrence = heading ? sections.slice(0, section).filter(item => item.textContent.trim() === heading).length : 0;
+    const existing = doc.bookmarks?.find(item => item.turn === turn && item.heading === heading && item.occurrence === occurrence);
+    openBookmarkEditor(doc, existing || {turn, heading, occurrence, note: ''});
   }));
   revealInList($('turns'), $('turns').querySelector('.turn.active'));
 }
@@ -1479,6 +1610,7 @@ function renderEmpty() {
   $('heading').textContent = '从导入文档开始';
   $('counter').textContent = '0 / 0';
   $('description').textContent = '点击左侧“导入新文档”，添加对话记录。';
+  $('turnsLabel').textContent = '全部轮次';
   $('count').textContent = '共 0 轮';
   $('turns').innerHTML = '';
   $('parseStatus').textContent = '暂无对话记录';
@@ -1513,6 +1645,89 @@ function deleteDocument(doc) {
     selected = docs[activeDoc]?.selected || 0;
   });
 }
+
+let editingBookmark;
+
+function bookmarkLabel(item) {
+  const round = item.turn === null ? '原轮次已变更' : `第 ${item.turn + 1} 轮`;
+  return `${round} · ${item.heading || item.summary || '整轮'}`;
+}
+
+function renderBookmarks() {
+  $('bookmarkItems').innerHTML = docs.flatMap((doc, docIndex) => (doc.bookmarks || []).map((item, index) =>
+    `<li class="saved-bookmark"><div><strong>${escapeHTML(bookmarkLabel(item))}</strong><small>${escapeHTML(doc.title || doc.filename)}</small>${item.note ? `<p>${escapeHTML(item.note)}</p>` : ''}</div><div class="bookmark-actions"><button type="button" data-bookmark-action="open" data-doc="${docIndex}" data-item="${index}"${item.turn === null ? ' disabled' : ''}>跳转</button><button type="button" data-bookmark-action="edit" data-doc="${docIndex}" data-item="${index}">编辑</button></div></li>`
+  )).join('') || '<li class="empty">还没有书签。点轮次或章节旁的 ☆ 添加。</li>';
+}
+
+function openBookmarkEditor(doc, item) {
+  editingBookmark = {doc, item};
+  const existing = doc.bookmarks?.includes(item);
+  $('bookmarkEditTitle').textContent = existing ? '编辑书签和笔记' : '添加书签和笔记';
+  $('bookmarkLocation').textContent = bookmarkLabel(item);
+  $('bookmarkNote').value = item.note;
+  $('bookmarkStatus').textContent = '';
+  $('removeBookmark').hidden = !existing;
+  $('bookmarkEditor').showModal();
+}
+
+async function saveBookmark(remove) {
+  const {doc, item} = editingBookmark;
+  const note = $('bookmarkNote').value.trim();
+  const save = $('saveBookmark');
+  if (save.disabled) return;
+  save.disabled = $('removeBookmark').disabled = $('cancelBookmark').disabled = true;
+  $('bookmarkStatus').textContent = '正在保存…';
+  try {
+    await queueStateWrite(async () => {
+      if (!docs.includes(doc)) throw new Error('对话已更新，请重新打开书签。');
+      const bookmarks = (doc.bookmarks || []).filter(entry => entry !== item);
+      if (!remove) {
+        const updated = {...item, note};
+        if (!updated.heading && !updated.summary && doc.turns[item.turn]) {
+          updated.summary = turnSummary(doc.turns[item.turn].question, doc.type === 'link');
+        }
+        bookmarks.push(updated);
+      }
+      await writeState(docs.map(entry => entry === doc ? {...doc, bookmarks} : entry), activeDoc);
+      doc.bookmarks = bookmarks;
+    });
+    $('bookmarkEditor').close();
+    renderList();
+    if ($('bookmarksDialog').open) renderBookmarks();
+  } catch (error) {
+    $('bookmarkStatus').textContent = error.message || '保存失败，请重试。';
+  } finally {
+    save.disabled = $('removeBookmark').disabled = $('cancelBookmark').disabled = false;
+  }
+}
+
+$('openBookmarks').addEventListener('click', () => { renderBookmarks(); $('bookmarksDialog').showModal(); });
+$('closeBookmarks').addEventListener('click', () => $('bookmarksDialog').close());
+$('cancelBookmark').addEventListener('click', () => $('bookmarkEditor').close());
+$('bookmarkEditor').addEventListener('cancel', event => { if ($('saveBookmark').disabled) event.preventDefault(); });
+$('bookmarkForm').addEventListener('submit', event => { event.preventDefault(); saveBookmark(false); });
+$('removeBookmark').addEventListener('click', () => saveBookmark(true));
+$('bookmarkItems').addEventListener('click', event => {
+  const button = event.target.closest('[data-bookmark-action]');
+  if (!button) return;
+  const docIndex = Number(button.dataset.doc);
+  const doc = docs[docIndex];
+  const item = doc?.bookmarks?.[Number(button.dataset.item)];
+  if (!item) return;
+  if (button.dataset.bookmarkAction === 'edit') { openBookmarkEditor(doc, item); return; }
+  if (!doc.turns[item.turn]) return;
+  $('bookmarksDialog').close();
+  $('search').value = '';
+  activeDoc = docIndex;
+  selected = doc.selected = item.turn;
+  expandedTurn = doc.turns[selected];
+  updateWorkspace();
+  render();
+  const heading = answerSections().filter(element => element.textContent.trim() === item.heading)[item.occurrence];
+  revealSection(heading);
+  if (item.heading && !heading) $('parseStatus').textContent = '原章节标题已变更，已打开所在轮次。';
+  savePosition();
+});
 
 async function importFiles(files) {
   for (const file of files) {
@@ -1553,10 +1768,21 @@ async function addDocument(result, replaceSource = false) {
   const existing = replaceSource && result.sourceUrl
     ? docs.findIndex(doc => doc.sourceUrl?.replace(/\/$/, '') === result.sourceUrl.replace(/\/$/, '')) : -1;
   if (existing >= 0) {
-    if (docs[existing].renamed) {
-      result.title = docs[existing].title;
+    const previous = docs[existing];
+    if (previous.renamed) {
+      result.title = previous.title;
       result.renamed = true;
     }
+    result.bookmarks = (previous.bookmarks || []).map(item => {
+      const oldTurn = previous.turns[item.turn];
+      if (!oldTurn) return item;
+      const question = textOf(oldTurn.question);
+      const answer = textOf(oldTurn.answer);
+      const matches = turn => turn && textOf(turn.question) === question && textOf(turn.answer) === answer;
+      if (matches(result.turns[item.turn])) return item;
+      const positions = result.turns.map((turn, index) => matches(turn) ? index : -1).filter(index => index >= 0);
+      return {...item, turn: positions.length === 1 ? positions[0] : null};
+    });
     docs[existing] = result;
   }
   else docs.push(result);
@@ -1760,7 +1986,15 @@ $('closeAttachment').addEventListener('click', () => $('attachmentDialog').close
 $('imageDialog').addEventListener('click', e => { if (e.target === $('imageDialog')) $('imageDialog').close(); });
 $('imageDialog').addEventListener('close', () => $('previewImage').removeAttribute('src'));
 $('fileInput').addEventListener('change', e => importFiles(e.target.files));
-$('search').addEventListener('input', renderList);
+$('search').addEventListener('input', () => {
+  $('turns').scrollTop = 0;
+  renderList();
+});
+$('searchScope').addEventListener('change', () => {
+  $('search').placeholder = $('searchScope').value === 'workspace' ? '搜索标题或问答…' : '搜索当前对话…';
+  $('turns').scrollTop = 0;
+  renderList();
+});
 const readingPane = document.querySelector('.main');
 const backToTop = $('backToTop');
 readingPane.addEventListener('scroll', () => { backToTop.hidden = readingPane.scrollTop <= 0; }, {passive: true});
