@@ -1579,9 +1579,6 @@ function updateReadingSection() {
       index = position;
     }
   }
-  const section = readingSections[index]?.textContent.trim();
-  $('readingLocation').textContent = `第 ${selected + 1} 轮${section ? ' · ' + section : ''}`;
-  $('readingLocation').title = $('readingLocation').textContent;
   for (const button of document.querySelectorAll('[data-section], [data-reading-section]')) {
     const target = Number(button.dataset.section ?? button.dataset.readingSection);
     if (target === index) button.setAttribute('aria-current', 'location');
@@ -2294,7 +2291,7 @@ readingPane.addEventListener('touchend', event => {
   if (!touch) return;
   const horizontal = touch.clientX - start.x;
   const vertical = Math.abs(touch.clientY - start.y);
-  if (horizontal >= 64 && horizontal > vertical * 1.5) openReadingSections();
+  if (horizontal <= -64 && -horizontal > vertical * 1.5) openReadingSections();
 }, {passive: true});
 readingPane.addEventListener('touchcancel', () => { chapterSwipe = null; }, {passive: true});
 $('closeSections').addEventListener('click', () => $('sectionsDialog').close());

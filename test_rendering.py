@@ -68,8 +68,9 @@ try {
  await addDocument(doc('## 一、方法\n\nCMCL loss\n\n' + 'Analysis.\n\n'.repeat(30) +
   '## 二、实验\n\n**CMCL** loss\n\n' + 'Results.\n\n'.repeat(35)));
  const resize=document.querySelector('#directoryResize');
+ setMobileView('read');
+ check(!document.querySelector('#readingTools').getClientRects().length,'no reading strip when not searching');
  if (matchMedia('(min-width:761px)').matches) {
-  check(!document.querySelector('#readingTools').getClientRects().length,'no desktop reading strip when not searching');
   const width=resize.parentElement.clientWidth;
   resize.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',cancelable:true,bubbles:true}));
   check(resize.parentElement.clientWidth===width+16 && Number(localStorage.getItem('directoryWidth'))>width,'resizable directory');
@@ -86,6 +87,7 @@ try {
  document.querySelector('#previousHit').click();
  check(document.querySelector('#readingHitCount').textContent==='1 / 2','previous highlighted occurrence');
  check(!document.querySelector('#openSections'),'chapter button removed');
+ check(!document.querySelector('#readingLocation'),'round and chapter heading strip removed');
  const sectionsDialog=document.querySelector('#sectionsDialog');
  const swipe=(dx,dy,target=document.querySelector('#answer p'))=>{
   const startPoint={identifier:1,clientX:120,clientY:180};
@@ -97,17 +99,17 @@ try {
   }
  };
  if (matchMedia('(min-width:761px)').matches) {
-  swipe(100,8);
+  swipe(-100,8);
   check(!sectionsDialog.open && document.querySelector('#readingSearch').getClientRects().length,'desktop shows only search navigation');
  } else {
-  swipe(-100,4);
-  swipe(80,130);
-  swipe(100,4,document.querySelector('#nextHit'));
-  check(!sectionsDialog.open,'left swipe, vertical scroll and controls do not open drawer');
-  swipe(100,8);
-  check(sectionsDialog.open && document.querySelector('.app').dataset.mobileView==='read','right swipe opens in-reader drawer');
+  swipe(100,4);
+  swipe(-80,130);
+  swipe(-100,4,document.querySelector('#nextHit'));
+  check(!sectionsDialog.open,'right swipe, vertical scroll and controls do not open drawer');
+  swipe(-100,8);
+  check(sectionsDialog.open && document.querySelector('.app').dataset.mobileView==='read','left swipe opens in-reader drawer');
   document.querySelector('[data-reading-section="1"]').click();
-  check(!sectionsDialog.open && document.querySelector('#readingLocation').textContent.includes('二、实验'),'in-reader chapter navigation');
+  check(!sectionsDialog.open && document.activeElement.textContent.includes('二、实验'),'in-reader chapter navigation');
  }
  const chapterStar=document.querySelector('#answer [data-bookmark-section="1"]');
  chapterStar.click();
