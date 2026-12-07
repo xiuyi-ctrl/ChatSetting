@@ -1392,6 +1392,7 @@ function searchableBlocks(blocks, doc, side) {
 }
 
 function highlightReadingSearch(query) {
+  let hitOffset = 0;
   for (const root of [$('question'), $('answer')]) {
     for (const mark of root.querySelectorAll('mark[data-search-hit]')) {
       const parent = mark.parentNode;
@@ -1411,20 +1412,52 @@ function highlightReadingSearch(query) {
         range.setStart(node, Math.max(0, match.index - start));
         range.setEnd(node, Math.min(end, matchEnd) - start);
         const mark = document.createElement('mark');
-        mark.dataset.searchHit = '';
+        mark.dataset.searchHit = String(hitOffset + index);
         range.surroundContents(mark);
         if (match.index < start) break;
         index--;
       }
     }
+    hitOffset += matches.length;
   }
+  updateReadingHits();
+}
+
+let readingHit = -1;
+let readingHits = [];
+
+function updateReadingHits() {
+  const marks = document.querySelectorAll('.main mark[data-search-hit]');
+  readingHits = [...new Set([...marks].map(mark => mark.dataset.searchHit))];
+  readingHit = -1;
+  $('readingSearch').hidden = !readingHits.length;
+  $('readingTools').classList.toggle('has-reading-hits', readingHits.length > 0);
+  updateReadingHitControls();
+}
+
+function updateReadingHitControls() {
+  $('readingHitCount').textContent = readingHit < 0 ? `共 ${readingHits.length} 处` : `${readingHit + 1} / ${readingHits.length}`;
+  $('previousHit').disabled = readingHit <= 0;
+  $('nextHit').disabled = readingHit >= readingHits.length - 1;
+}
+
+function jumpToReadingHit(index) {
+  if (index < 0 || index >= readingHits.length) return;
+  readingHit = index;
+  const marks = [...document.querySelectorAll('.main mark[data-search-hit]')];
+  for (const mark of marks) mark.classList.toggle('current-hit', mark.dataset.searchHit === readingHits[index]);
+  scrollToReadingNode(marks.find(mark => mark.classList.contains('current-hit')));
+  updateReadingHitControls();
+}
+
+function scrollToReadingNode(node) {
+  const pane = document.querySelector('.main');
+  pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top - $('readingTools').offsetHeight - 16;
 }
 
 function revealReadingSearch() {
-  const pane = document.querySelector('.main');
-  const hit = pane.querySelector('mark[data-search-hit]');
-  pane.scrollTop = 0;
-  if (hit) pane.scrollTop = hit.getBoundingClientRect().top - pane.getBoundingClientRect().top - 16;
+  document.querySelector('.main').scrollTop = 0;
+  jumpToReadingHit(0);
 }
 
 function renderWorkspaceSearch(query) {
@@ -1449,8 +1482,14 @@ function renderWorkspaceSearch(query) {
   });
   $('count').textContent = `找到 ${results.length} 条结果`;
   const list = $('turns');
-  list.innerHTML = results.map(({docIndex, title, index, preview}) =>
-    `<button type="button" class="turn search-result" data-doc="${docIndex}" data-index="${index}"><b>${highlightSearchSnippet(title, query)}</b><small>第 ${index + 1} 轮 · ${highlightSearchSnippet(preview, query)}</small></button>`
+  const groups = new Map();
+  for (const result of results) {
+    if (!groups.has(result.docIndex)) groups.set(result.docIndex, []);
+    groups.get(result.docIndex).push(result);
+  }
+  list.innerHTML = [...groups.values()].map(group => `
+    <section class="search-group"><h3>${highlightSearchSnippet(group[0].title, query)}<small>${group.length} 条</small></h3>
+    ${group.map(({docIndex, index, preview}) => `<button type="button" class="turn search-result" data-doc="${docIndex}" data-index="${index}"><b>第 ${index + 1} 轮</b><small>${highlightSearchSnippet(preview, query)}</small></button>`).join('')}</section>`
   ).join('') || '<div class="empty">全部对话中没有找到匹配内容</div>';
   list.querySelectorAll('.search-result').forEach(button => button.addEventListener('click', event => {
     activeDoc = Number(button.dataset.doc);
@@ -1469,20 +1508,77 @@ function renderWorkspaceSearch(query) {
   }));
 }
 
-function bookmarkButton(doc, index, sections, section = -1) {
+function bookmarkLocation(index, sections, section) {
   const heading = sections[section]?.textContent.trim() || '';
-  const occurrence = sections.slice(0, section).filter(item => item.textContent.trim() === heading).length;
-  const saved = doc.bookmarks?.some(item => item.turn === index && item.heading === heading && item.occurrence === occurrence);
-  return `<button type="button" class="bookmark-target" data-bookmark-turn="${index}" data-bookmark-section="${section}" aria-label="${saved ? '编辑书签和笔记' : '添加书签和笔记'}" title="${saved ? '编辑书签和笔记' : '添加书签和笔记'}">${saved ? '★' : '☆'}</button>`;
+  const occurrence = heading ? sections.slice(0, section).filter(item => item.textContent.trim() === heading).length : 0;
+  return {turn: index, heading, occurrence};
+}
+
+function findBookmark(doc, location) {
+  return doc.bookmarks?.find(item => item.turn === location.turn && item.heading === location.heading && item.occurrence === location.occurrence);
+}
+
+function bookmarkButton(doc, index, sections, section = -1) {
+  const saved = findBookmark(doc, bookmarkLocation(index, sections, section));
+  return `<button type="button" class="bookmark-target" data-bookmark-turn="${index}" data-bookmark-section="${section}" aria-pressed="${Boolean(saved)}" aria-label="${saved ? '编辑书签和笔记' : '添加书签和笔记'}" title="${saved ? '编辑书签和笔记' : '添加书签和笔记'}"></button>`;
+}
+
+function editBookmarkTarget(button) {
+  const doc = docs[activeDoc];
+  const location = bookmarkLocation(Number(button.dataset.bookmarkTurn), answerSections(), Number(button.dataset.bookmarkSection));
+  openBookmarkEditor(doc, findBookmark(doc, location) || {...location, note: ''});
+}
+
+let readingSections = [];
+
+function updateReadingTools(doc) {
+  const sections = answerSections();
+  readingSections = sections;
+  $('readingTools').hidden = false;
+  $('openSections').hidden = !sections.length;
+  for (const [index, heading] of sections.entries()) {
+    const button = heading.querySelector('.bookmark-target');
+    const markup = bookmarkButton(doc, selected, sections, index);
+    if (button) {
+      const saved = Boolean(findBookmark(doc, bookmarkLocation(selected, sections, index)));
+      const label = saved ? '编辑书签和笔记' : '添加书签和笔记';
+      button.setAttribute('aria-pressed', String(saved));
+      button.setAttribute('aria-label', label);
+      button.title = label;
+    } else heading.insertAdjacentHTML('beforeend', markup);
+  }
+  updateReadingSection();
+}
+
+function updateReadingSection() {
+  if (!docs[activeDoc]) return;
+  const pane = document.querySelector('.main');
+  const top = pane.getBoundingClientRect().top + $('readingTools').offsetHeight + 24;
+  let index = -1;
+  if (pane.clientHeight) {
+    for (const [position, heading] of readingSections.entries()) {
+      if (heading.getBoundingClientRect().top > top) break;
+      index = position;
+    }
+  }
+  const section = readingSections[index]?.textContent.trim();
+  $('readingLocation').textContent = `第 ${selected + 1} 轮${section ? ' · ' + section : ''}`;
+  $('readingLocation').title = $('readingLocation').textContent;
+  for (const button of document.querySelectorAll('[data-section], [data-reading-section]')) {
+    const target = Number(button.dataset.section ?? button.dataset.readingSection);
+    if (target === index) button.setAttribute('aria-current', 'location');
+    else button.removeAttribute('aria-current');
+  }
 }
 
 function revealSection(heading) {
   setMobileView('read');
   const pane = document.querySelector('.main');
-  if (!heading) { pane.scrollTop = 0; return; }
+  if (!heading) { pane.scrollTop = 0; updateReadingSection(); return; }
   heading.tabIndex = -1;
   heading.focus({preventScroll: true});
-  pane.scrollTop += heading.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12;
+  scrollToReadingNode(heading);
+  updateReadingSection();
 }
 
 function renderList() {
@@ -1493,6 +1589,7 @@ function renderList() {
   $('turnsLabel').textContent = query ? '搜索结果' : '全部轮次';
   if (query && $('searchScope').value === 'workspace') {
     renderWorkspaceSearch(query);
+    updateReadingTools(doc);
     return;
   }
   const matches = doc.turns.map((turn, index) => ({turn, index}))
@@ -1528,14 +1625,8 @@ function renderList() {
     savePosition();
   }));
   $('turns').querySelectorAll('[data-section]').forEach(button => button.addEventListener('click', () => revealSection(sections[Number(button.dataset.section)])));
-  $('turns').querySelectorAll('[data-bookmark-turn]').forEach(button => button.addEventListener('click', () => {
-    const turn = Number(button.dataset.bookmarkTurn);
-    const section = Number(button.dataset.bookmarkSection);
-    const heading = sections[section]?.textContent.trim() || '';
-    const occurrence = heading ? sections.slice(0, section).filter(item => item.textContent.trim() === heading).length : 0;
-    const existing = doc.bookmarks?.find(item => item.turn === turn && item.heading === heading && item.occurrence === occurrence);
-    openBookmarkEditor(doc, existing || {turn, heading, occurrence, note: ''});
-  }));
+  $('turns').querySelectorAll('[data-bookmark-turn]').forEach(button => button.addEventListener('click', () => editBookmarkTarget(button)));
+  updateReadingTools(doc);
   revealInList($('turns'), $('turns').querySelector('.turn.active'));
 }
 
@@ -1545,6 +1636,7 @@ function setMobileView(view) {
   document.querySelectorAll('.mobile-tabs button').forEach(button => {
     button.setAttribute('aria-selected', String(button.dataset.view === view));
   });
+  if (view === 'read') updateReadingSection();
 }
 
 document.querySelectorAll('.mobile-tabs button').forEach(button => button.addEventListener('click', () => setMobileView(button.dataset.view)));
@@ -1678,6 +1770,8 @@ function openImage(img) {
 }
 
 function renderEmpty() {
+  readingSections = [];
+  $('readingTools').hidden = true;
   $('docName').textContent = '暂无文档';
   $('docMeta').textContent = '导入 Word 文档开始';
   $('docCrumb').textContent = '暂无文档';
@@ -1729,9 +1823,10 @@ function bookmarkLabel(item) {
 }
 
 function renderBookmarks() {
-  $('bookmarkItems').innerHTML = docs.flatMap((doc, docIndex) => (doc.bookmarks || []).map((item, index) =>
+  const currentOnly = $('bookmarkScope').value === 'current';
+  $('bookmarkItems').innerHTML = docs.flatMap((doc, docIndex) => currentOnly && docIndex !== activeDoc ? [] : (doc.bookmarks || []).map((item, index) =>
     `<li class="saved-bookmark"><div><strong>${escapeHTML(bookmarkLabel(item))}</strong><small>${escapeHTML(doc.title || doc.filename)}</small>${item.note ? `<p>${escapeHTML(item.note)}</p>` : ''}</div><div class="bookmark-actions"><button type="button" data-bookmark-action="open" data-doc="${docIndex}" data-item="${index}"${item.turn === null ? ' disabled' : ''}>跳转</button><button type="button" data-bookmark-action="edit" data-doc="${docIndex}" data-item="${index}">编辑</button></div></li>`
-  )).join('') || '<li class="empty">还没有书签。点轮次或章节旁的 ☆ 添加。</li>';
+  )).join('') || `<li class="empty">${currentOnly ? '当前对话还没有书签。' : '还没有书签。点轮次或章节旁的 ☆ 添加。'}</li>`;
 }
 
 function openBookmarkEditor(doc, item) {
@@ -1777,6 +1872,7 @@ async function saveBookmark(remove) {
 }
 
 $('openBookmarks').addEventListener('click', () => { renderBookmarks(); $('bookmarksDialog').showModal(); });
+$('bookmarkScope').addEventListener('change', renderBookmarks);
 $('closeBookmarks').addEventListener('click', () => $('bookmarksDialog').close());
 $('cancelBookmark').addEventListener('click', () => $('bookmarkEditor').close());
 $('bookmarkEditor').addEventListener('cancel', event => { if ($('saveBookmark').disabled) event.preventDefault(); });
@@ -2143,7 +2239,63 @@ $('searchScope').addEventListener('change', () => {
 });
 const readingPane = document.querySelector('.main');
 const backToTop = $('backToTop');
-readingPane.addEventListener('scroll', () => { backToTop.hidden = readingPane.scrollTop <= 0; }, {passive: true});
+readingPane.addEventListener('scroll', () => {
+  backToTop.hidden = readingPane.scrollTop <= 0;
+  updateReadingSection();
+}, {passive: true});
+$('previousHit').addEventListener('click', () => jumpToReadingHit(readingHit - 1));
+$('nextHit').addEventListener('click', () => jumpToReadingHit(readingHit + 1));
+$('answer').addEventListener('click', event => {
+  const button = event.target.closest('[data-bookmark-turn]');
+  if (button) editBookmarkTarget(button);
+});
+$('openSections').addEventListener('click', () => {
+  $('readingSectionItems').innerHTML = ['本轮开头', ...readingSections.map(heading => heading.textContent.trim())]
+    .map((label, index) => `<button type="button" data-reading-section="${index - 1}">${escapeHTML(label)}</button>`).join('');
+  $('sectionsDialog').showModal();
+  updateReadingSection();
+});
+$('closeSections').addEventListener('click', () => $('sectionsDialog').close());
+$('readingSectionItems').addEventListener('click', event => {
+  const button = event.target.closest('[data-reading-section]');
+  if (!button) return;
+  $('sectionsDialog').close();
+  revealSection(readingSections[Number(button.dataset.readingSection)]);
+});
+
+const directoryResize = $('directoryResize');
+const directoryPane = directoryResize.parentElement;
+function setDirectoryWidth(width) {
+  const left = directoryPane.getBoundingClientRect().left;
+  const max = Math.max(220, Math.min(480, Math.floor(innerWidth - left - 320)));
+  const size = Math.min(max, Math.max(220, Math.round(width)));
+  directoryPane.closest('.app').style.setProperty('--directory-width', `${size}px`);
+  directoryResize.setAttribute('aria-valuemax', String(max));
+  directoryResize.setAttribute('aria-valuenow', String(size));
+}
+try {
+  const width = Number(localStorage.getItem('directoryWidth'));
+  if (width > 0 && directoryPane.clientWidth) setDirectoryWidth(width);
+} catch (_) {}
+function rememberDirectoryWidth() {
+  try { localStorage.setItem('directoryWidth', directoryResize.getAttribute('aria-valuenow')); } catch (_) {}
+}
+directoryResize.addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  directoryResize.focus();
+  directoryResize.setPointerCapture(event.pointerId);
+});
+directoryResize.addEventListener('pointermove', event => {
+  if (directoryResize.hasPointerCapture(event.pointerId)) setDirectoryWidth(event.clientX - directoryPane.getBoundingClientRect().left);
+});
+directoryResize.addEventListener('lostpointercapture', rememberDirectoryWidth);
+directoryResize.addEventListener('keydown', event => {
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+  event.preventDefault();
+  setDirectoryWidth(directoryPane.getBoundingClientRect().width + (event.key === 'ArrowLeft' ? -16 : 16));
+  rememberDirectoryWidth();
+});
 backToTop.addEventListener('click', () => {
   readingPane.scrollTop = 0;
   backToTop.hidden = true;
@@ -2151,7 +2303,7 @@ backToTop.addEventListener('click', () => {
 $('prev').addEventListener('click', () => { if (selected > 0) { docs[activeDoc].selected = --selected; render(); savePosition(); } });
 $('next').addEventListener('click', () => { if (selected < docs[activeDoc].turns.length - 1) { docs[activeDoc].selected = ++selected; render(); document.querySelector('.main').scrollTop = 0; savePosition(); } });
 document.addEventListener('keydown', e => {
-  if (!docs.length || ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) return;
+  if (e.defaultPrevented || !docs.length || document.querySelector('dialog[open]') || ['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
   if (e.key === 'ArrowUp' && selected > 0) { docs[activeDoc].selected = --selected; render(); savePosition(); }
   if (e.key === 'ArrowDown' && selected < docs[activeDoc].turns.length - 1) { docs[activeDoc].selected = ++selected; render(); savePosition(); }
 });

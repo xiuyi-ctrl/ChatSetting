@@ -58,6 +58,41 @@ try {
  missing.turns[0].warnings.push('图片需在原分享页查看');
  await addDocument(missing);
  check(docs[0].imageCount===1 && docs[0].turns[0].question[1].type==='image' && docs[0].warnings.length===0,'retains previously imported image');
+ await addDocument(doc('## 一、方法\n\nCMCL loss\n\n' + 'Analysis.\n\n'.repeat(30) +
+  '## 二、实验\n\n**CMCL** loss\n\n' + 'Results.\n\n'.repeat(35)));
+ const resize=document.querySelector('#directoryResize');
+ if (matchMedia('(min-width:761px)').matches) {
+  check(!document.querySelector('#readingTools').getClientRects().length,'no desktop reading strip when not searching');
+  const width=resize.parentElement.clientWidth;
+  resize.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',cancelable:true,bubbles:true}));
+  check(resize.parentElement.clientWidth===width+16 && Number(localStorage.getItem('directoryWidth'))>width,'resizable directory');
+ } else check(!resize.getClientRects().length,'mobile does not show resize handle');
+ search.value='CMCL loss';
+ search.dispatchEvent(new Event('input'));
+ check(document.querySelector('.search-group h3').textContent.includes('Paper') &&
+  document.querySelector('.search-group h3 small').textContent==='1 条','grouped result count');
+ document.querySelector('.search-result').click();
+ check(document.querySelector('#readingHitCount').textContent==='1 / 2','split text counts as one hit');
+ document.querySelector('#nextHit').click();
+ check(document.querySelector('#readingHitCount').textContent==='2 / 2' &&
+  document.querySelector('#nextHit').disabled && document.querySelectorAll('.current-hit').length===2,'next highlighted occurrence');
+ document.querySelector('#previousHit').click();
+ check(document.querySelector('#readingHitCount').textContent==='1 / 2','previous highlighted occurrence');
+ const sectionToggle=document.querySelector('#openSections');
+ if (matchMedia('(min-width:761px)').matches) {
+  check(!sectionToggle.getClientRects().length && document.querySelector('#readingSearch').getClientRects().length,'desktop shows only search navigation');
+ } else {
+  check(sectionToggle.getClientRects().length,'mobile chapter drawer remains available');
+  sectionToggle.click();
+  document.querySelector('[data-reading-section="1"]').click();
+  check(!document.querySelector('#sectionsDialog').open && document.querySelector('#readingLocation').textContent.includes('二、实验'),'in-reader chapter navigation');
+ }
+ const chapterStar=document.querySelector('#answer [data-bookmark-section="1"]');
+ chapterStar.click();
+ document.querySelector('#bookmarkNote').value='Note from the reading pane';
+ document.querySelector('#saveBookmark').click();
+ await saveQueue;
+ check(chapterStar.getAttribute('aria-pressed')==='true' && docs[0].bookmarks.at(-1).heading==='二、实验','bookmark from the reading pane');
  const frame=document.createElement('iframe'); frame.src='/interface-sample.html'; document.body.append(frame);
  for(let i=0; !frame.contentDocument?.querySelector('.workspace-entry') && i<100;i++)
   await new Promise(resolve=>setTimeout(resolve,20));
@@ -68,6 +103,14 @@ try {
  catch(error) { rejected=error.message.includes('另一个标签页'); }
  check(rejected && frame.contentDocument.querySelectorAll('.workspace-entry').length===1,'stale tab reports failure and does not expose unsaved record');
  check(!(await restore()).docs.some(d=>d.title==='Lost'),'expected imported doc absent from persisted state');
+ document.querySelector('#openBookmarks').click();
+ const bookmarkScope=document.querySelector('#bookmarkScope');
+ bookmarkScope.value='current';
+ bookmarkScope.dispatchEvent(new Event('change'));
+ check(document.querySelector('#bookmarkItems .empty'),'current conversation bookmark filter');
+ bookmarkScope.value='all';
+ bookmarkScope.dispatchEvent(new Event('change'));
+ check(document.querySelector('#bookmarkItems').textContent.includes('Note from the reading pane'),'all conversations bookmark filter');
  document.body.dataset.result='pass';
 } catch(error){document.body.dataset.error=error.message;}
 finally{fetch('/done');}
@@ -106,7 +149,8 @@ finally{fetch('/done');}
             try:
                 result = subprocess.run(
                     [CHROME, '--headless', '--disable-gpu', '--no-first-run',
-                     f'--user-data-dir={directory}', '--dump-dom', f'http://127.0.0.1:{server.server_port}/check'],
+                     f'--user-data-dir={directory}', f'--window-size={self.workspace_window_size}',
+                     '--dump-dom', f'http://127.0.0.1:{server.server_port}/check'],
                     capture_output=True, check=True, timeout=25,
                 )
                 body_tag = re.search(rb'<body[^>]*>', result.stdout)
@@ -114,6 +158,8 @@ finally{fetch('/done');}
             finally:
                 complete.set()
                 server.shutdown()
+
+    workspace_window_size = '1280,900'
 
     def test_contrastive_loss_controls(self):
         sample = '''
