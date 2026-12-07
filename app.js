@@ -1353,6 +1353,44 @@ function highlightSearchSnippet(text, query) {
   return html + escapeHTML(text.slice(end));
 }
 
+function readableSearchText(root) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
+      if (node.matches('.katex-mathml, svg, [hidden]')) return NodeFilter.FILTER_REJECT;
+      return node.tagName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+    }
+  });
+  let text = '';
+  let block;
+  const nodes = [];
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node.nodeType !== Node.TEXT_NODE) { text += '\n'; continue; }
+    const container = node.parentElement.closest('p, div, li, pre, td, th, h1, h2, h3, h4, h5, h6');
+    if (block !== container && text) text += '\n';
+    block = container;
+    nodes.push({node, start: text.length, end: text.length + node.length});
+    text += node.data;
+  }
+  return {text, nodes};
+}
+
+const searchTextCache = new WeakMap();
+
+function searchableBlocks(blocks, doc, side) {
+  if (!searchTextCache.has(blocks)) {
+    const template = document.createElement('template');
+    let text;
+    try {
+      template.innerHTML = renderBlocks(blocks.filter(block => block.type === 'text'), '', doc.type === 'link', side);
+      text = readableSearchText(template.content).text;
+    } catch (_) { text = textOf(blocks); }
+    searchTextCache.set(blocks, text.trim().replace(/\s+/g, ' '));
+  }
+  return searchTextCache.get(blocks);
+}
+
 function highlightReadingSearch(query) {
   for (const root of [$('question'), $('answer')]) {
     for (const mark of root.querySelectorAll('mark[data-search-hit]')) {
@@ -1361,25 +1399,7 @@ function highlightReadingSearch(query) {
       parent.normalize();
     }
     if (!query) continue;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-        if (node.matches('.katex-mathml, svg, [hidden]')) return NodeFilter.FILTER_REJECT;
-        return node.tagName === 'BR' ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
-      }
-    });
-    let text = '';
-    let block;
-    const nodes = [];
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      if (node.nodeType !== Node.TEXT_NODE) { text += '\n'; continue; }
-      const container = node.parentElement.closest('p, div, li, pre, td, th, h1, h2, h3, h4, h5, h6');
-      if (block !== container && text) text += '\n';
-      block = container;
-      nodes.push({node, start: text.length, end: text.length + node.length});
-      text += node.data;
-    }
+    const {text, nodes} = readableSearchText(root);
     const matches = [...text.matchAll(searchPattern(query))];
     let index = matches.length - 1;
     for (const {node, start, end} of nodes.reverse()) {
@@ -1415,8 +1435,8 @@ function renderWorkspaceSearch(query) {
       results.push({docIndex, title, index: 0, preview: '标题匹配 · 打开第 1 轮'});
     }
     doc.turns.forEach((turn, index) => {
-      for (const [blocks, label] of [[turn.question, '提问'], [turn.answer, '回答']]) {
-        const text = textOf(blocks).replace(/\s+/g, ' ');
+      for (const [side, label] of [['question', '提问'], ['answer', '回答']]) {
+        const text = searchableBlocks(turn[side], doc, side);
         const position = text.toLowerCase().indexOf(query);
         if (position < 0) continue;
         const start = Math.max(0, position - 18);
@@ -1476,7 +1496,7 @@ function renderList() {
     return;
   }
   const matches = doc.turns.map((turn, index) => ({turn, index}))
-    .filter(({turn}) => (textOf(turn.question) + ' ' + textOf(turn.answer)).replace(/\s+/g, ' ').toLowerCase().includes(query));
+    .filter(({turn}) => !query || ['question', 'answer'].some(side => searchableBlocks(turn[side], doc, side).toLowerCase().includes(query)));
   const sections = answerSections();
   const expanded = expandedTurn === doc.turns[selected] && sections.length > 0;
   $('count').textContent = query ? `找到 ${matches.length} 轮` : `共 ${doc.turns.length} 轮`;
@@ -1635,7 +1655,7 @@ $('imageInput').addEventListener('change', async e => {
   }
   const reader = new FileReader();
   reader.onload = async () => {
-    target.turn[target.side][target.index] = {type: 'image', value: reader.result};
+    target.turn[target.side][target.index] = {...target.turn[target.side][target.index], type: 'image', value: reader.result};
     target.doc.imageCount = (target.doc.imageCount || 0) + 1;
     if (![...target.turn.question, ...target.turn.answer].some(block => block.type === 'missing-image')) {
       target.turn.warnings = target.turn.warnings.filter(warning => warning !== '图片需在原分享页查看');
@@ -1818,38 +1838,109 @@ async function importFiles(files) {
   $('fileInput').value = '';
 }
 
-async function addDocument(result, replaceSource = false) {
-  result.selected = 0;
-  const existing = replaceSource && result.sourceUrl
-    ? docs.findIndex(doc => doc.sourceUrl?.replace(/\/$/, '') === result.sourceUrl.replace(/\/$/, '')) : -1;
-  if (existing >= 0) {
-    const previous = docs[existing];
-    if (previous.renamed) {
-      result.title = previous.title;
-      result.renamed = true;
-    }
-    result.bookmarks = (previous.bookmarks || []).map(item => {
-      const oldTurn = previous.turns[item.turn];
-      if (!oldTurn) return item;
-      const question = textOf(oldTurn.question);
-      const answer = textOf(oldTurn.answer);
-      const matches = turn => turn && textOf(turn.question) === question && textOf(turn.answer) === answer;
-      if (matches(result.turns[item.turn])) return item;
-      const positions = result.turns.map((turn, index) => matches(turn) ? index : -1).filter(index => index >= 0);
-      return {...item, turn: positions.length === 1 ? positions[0] : null};
-    });
-    docs[existing] = result;
+async function addDocument(result) {
+  await workspaceReady;
+  await queueStateWrite(async () => {
+    const source = shareSourceKey(result.sourceUrl);
+    const existing = source ? docs.findIndex(doc => shareSourceKey(doc.sourceUrl) === source) : -1;
+    const nextDocs = [...docs];
+    const index = existing >= 0 ? existing : docs.length;
+    result.selected = 0;
+    if (existing >= 0) refreshImportedDocument(docs[existing], result);
+    nextDocs[index] = result;
+    await writeState(nextDocs, index);
+    docs[index] = result;
+    activeDoc = index;
+    selected = result.selected;
+    $('search').value = '';
+    updateWorkspace();
+    render();
+    setMobileView('list');
+    closeMobileImport();
+  });
+}
+
+function shareSourceKey(value) {
+  if (!value) return '';
+  try {
+    const url = new URL(value);
+    const path = url.pathname.replace(/\/+$/, '');
+    return url.origin + (url.hostname === 'chatgpt.com' ? path.toLowerCase() : path);
+  } catch (_) { return value; }
+}
+
+function turnAnchor(turn) {
+  return ['question', 'answer'].map(side => textOf(turn[side]).trim().replace(/\s+/g, ' ') ||
+    turn[side].map(block => block.assetId).filter(Boolean).join(' '));
+}
+
+function findImportedTurn(anchors, anchor) {
+  const [question, answer] = anchor;
+  const sameQuestion = anchors.flatMap(([text], index) => text === question ? [index] : []);
+  const exact = sameQuestion.filter(index => anchors[index][1] === answer);
+  if ((question || answer) && exact.length === 1) return exact[0];
+  if (question && sameQuestion.length === 1) return sameQuestion[0];
+  return null;
+}
+
+function refreshImportedDocument(previous, result) {
+  if (previous.renamed) {
+    result.title = previous.title;
+    result.renamed = true;
   }
-  else docs.push(result);
-  activeDoc = existing >= 0 ? existing : docs.length - 1;
-  selected = 0;
-  $('search').value = '';
-  updateWorkspace();
-  render();
-  setMobileView('list');
-  closeMobileImport();
-  try { await persist(); }
-  catch (_) { $('parseStatus').textContent = '导入成功，但浏览器未能保存；刷新后可能丢失'; }
+  const anchors = result.turns.map(turnAnchor);
+  const previousTurn = previous.turns[previous.selected];
+  if (previousTurn) result.selected = findImportedTurn(anchors, turnAnchor(previousTurn)) ?? 0;
+  result.bookmarks = (previous.bookmarks || []).map(item => {
+    const oldTurn = previous.turns[item.turn];
+    const anchor = oldTurn ? turnAnchor(oldTurn) : item.anchor;
+    if (!anchor) return item;
+    const turn = findImportedTurn(anchors, anchor);
+    const bookmark = {...item, turn};
+    if (turn === null) bookmark.anchor = anchor;
+    else delete bookmark.anchor;
+    return bookmark;
+  });
+  // Match saved images by attachment ID, or by unchanged text and block order for older imports.
+  const images = new Map(previous.turns.flatMap(turn => [...turn.question, ...turn.answer])
+    .filter(block => block.type === 'image' && block.assetId).map(block => [block.assetId, block]));
+  for (const turn of result.turns) {
+    for (const side of ['question', 'answer']) {
+      for (const [index, block] of turn[side].entries()) {
+        if (block.type === 'missing-image' && images.has(block.assetId)) turn[side][index] = images.get(block.assetId);
+      }
+    }
+  }
+  for (const old of previous.turns) {
+    if (![...old.question, ...old.answer].some(block => block.type === 'image' && !block.assetId)) continue;
+    const anchor = turnAnchor(old);
+    const index = findImportedTurn(anchors, anchor);
+    const next = result.turns[index];
+    if (!next || !anchors[index].every((text, side) => text === anchor[side])) continue;
+    for (const side of ['question', 'answer']) {
+      const blocks = old[side];
+      if (blocks.length !== next[side].length || !blocks.every((block, i) => {
+        const other = next[side][i];
+        return ['image', 'missing-image'].includes(block.type)
+          ? ['image', 'missing-image'].includes(other.type) : block.type === other.type && block.value === other.value;
+      })) continue;
+      next[side].forEach((block, i) => {
+        if (block.type === 'missing-image' && blocks[i].type === 'image' && !blocks[i].assetId) {
+          next[side][i] = {...blocks[i], assetId: block.assetId};
+        }
+      });
+    }
+  }
+  const missingWarning = '图片需在原分享页查看';
+  result.imageCount = result.turns.reduce((count, turn) => {
+    const blocks = [...turn.question, ...turn.answer];
+    if (!blocks.some(block => block.type === 'missing-image')) turn.warnings = turn.warnings.filter(warning => warning !== missingWarning);
+    return count + blocks.filter(block => block.type === 'image').length;
+  }, 0);
+  result.warnings = (result.warnings || []).filter(warning => !warning.endsWith(missingWarning));
+  result.turns.forEach((turn, index) => {
+    if (turn.warnings.includes(missingWarning)) result.warnings.push(`第 ${index + 1} 轮：${missingWarning}`);
+  });
 }
 
 function closeMobileImport() {
@@ -2098,8 +2189,8 @@ async function initialize() {
 }
 const workspaceReady = initialize();
 async function importExtensionDocument(result) {
-  await workspaceReady;
-  await addDocument(result, true);
+  await addDocument(result);
+  return {turns: result.turns.length, images: result.imageCount};
 }
 if (localServer && !window.AndroidBridge) {
   let checkingImport = false;
@@ -2110,7 +2201,10 @@ if (localServer && !window.AndroidBridge) {
       const response = await fetch('/api/pending-import');
       if (response.ok) {
         const result = await response.json();
-        if (result) await addDocument(result, true);
+        if (result) {
+          try { await addDocument(result); }
+          catch (error) { $('parseStatus').textContent = `扩展导入未保存：${error.message}`; }
+        }
       }
     } catch (_) {
       // Local server may be restarting.

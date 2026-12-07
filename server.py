@@ -166,9 +166,9 @@ def parse_chatgpt_payload(url, shared, images=None):
                     file_id = pointer.split('://', 1)[-1].split('?', 1)[0]
                     image = images.get(file_id)
                     if isinstance(image, str) and re.fullmatch(r'data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+', image):
-                        blocks.append({'type': 'image', 'value': image})
+                        blocks.append({'type': 'image', 'value': image, 'assetId': file_id})
                     else:
-                        blocks.append({'type': 'missing-image', 'value': url})
+                        blocks.append({'type': 'missing-image', 'value': url, 'assetId': file_id})
         if role == 'user':
             turns.append({'question': blocks, 'answer': [], 'warnings': [], 'line': len(turns) + 1})
         elif turns:
@@ -367,10 +367,12 @@ class Handler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def accepts_extension_request(self):
-        return (self.headers.get('Origin', '').startswith('chrome-extension://')
+        return ((self.headers.get('Origin', '').startswith('chrome-extension://') or self.headers.get('Sec-Fetch-Site') == 'same-origin')
                 and self.headers.get_content_type() == 'application/json')
 
     def finish_extension_import(self, result):
+        if self.headers.get('Sec-Fetch-Site') == 'same-origin':
+            return result
         with PENDING_LOCK:
             PENDING_IMPORTS.append(result)
             del PENDING_IMPORTS[:-3]

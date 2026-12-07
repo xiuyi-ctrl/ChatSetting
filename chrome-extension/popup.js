@@ -11,7 +11,7 @@ async function siteTab(origin) {
 }
 
 async function importRequest(origin, tab, path, data) {
-  if (origin === cloudOrigin) {
+  if (tab) {
     const [execution] = await chrome.scripting.executeScript({
       target: {tabId: tab.id}, world: 'MAIN',
       args: [origin, path, data],
@@ -24,12 +24,11 @@ async function importRequest(origin, tab, path, data) {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify(payload), mode: 'same-origin', credentials: 'same-origin'
           });
-          if (response.status === 401) return {error: '请先在云端对话拾页登录。'};
+          if (response.status === 401) return {error: '请先登录对话拾页。'};
           const result = await response.json().catch(() => null);
           if (!response.ok || !result) return {error: result?.error || '云端未能处理导入，请确认部署已更新。'};
           if (api === '/api/extension-import') {
-            await importExtensionDocument(result);
-            return {turns: result.turns.length, images: result.imageCount};
+            return await importExtensionDocument(result) || {turns: result.turns.length, images: result.imageCount};
           }
           return result;
         } catch (error) {
@@ -80,7 +79,7 @@ button.addEventListener('click', async () => {
     if (!/^https:\/\/chatgpt\.com\/share\/[0-9a-f-]+\/?$/i.test(tab?.url || '')) {
       throw new Error('请先打开 ChatGPT 分享链接。');
     }
-    const destination = origin === cloudOrigin ? await siteTab(origin) : null;
+    const destination = await siteTab(origin);
     if (origin === cloudOrigin && !destination) {
       throw new Error('请先打开并登录云端对话拾页，保留该标签页后再回来导入。');
     }
@@ -130,7 +129,8 @@ button.addEventListener('click', async () => {
     }
     data.shared = shared;
     const result = await importRequest(origin, destination, '/api/extension-import', data);
-    status.textContent = `已导入 ${result.turns} 轮、${result.images} 张图片。` +
+    status.textContent = (destination ? `已导入 ${result.turns} 轮、${result.images} 张图片。` :
+      `已读取 ${result.turns} 轮、${result.images} 张图片，打开对话拾页后保存。`) +
       (data.unresolved ? ` 另有 ${data.unresolved} 张图片未读到（页面候选 ${data.diagnostics?.candidates || 0} 张；预览定位 ${data.diagnostics?.previewFound ? '成功' : '失败'}；${data.diagnostics?.failures?.join('；') || '原因未知'}）。` : '');
     open.hidden = false;
   } catch (error) {

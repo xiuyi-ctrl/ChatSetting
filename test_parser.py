@@ -105,7 +105,7 @@ class ParserTests(unittest.TestCase):
         with patch('server.requests.get') as get:
             get.return_value.json.return_value = payload
             result = parse_share_link(url)
-        self.assertEqual(result['turns'][0]['question'][1], {'type': 'missing-image', 'value': url})
+        self.assertEqual(result['turns'][0]['question'][1], {'type': 'missing-image', 'value': url, 'assetId': 'file_example'})
         self.assertIn('图片需在原分享页查看', result['turns'][0]['warnings'])
         self.assertEqual(result['imageCount'], 0)
 
@@ -116,7 +116,7 @@ class ParserTests(unittest.TestCase):
                 '看图', {'content_type': 'image_asset_pointer', 'asset_pointer': 'sediment://file_example?shared_conversation_id=123'}]}}},
             {'message': {'author': {'role': 'assistant'}, 'content': {'content_type': 'text', 'parts': ['回答']}}}]}
         result = parse_chatgpt_payload(url, payload, {'file_example': 'data:image/jpeg;base64,YWJj'})
-        self.assertEqual(result['turns'][0]['question'][1], {'type': 'image', 'value': 'data:image/jpeg;base64,YWJj'})
+        self.assertEqual(result['turns'][0]['question'][1], {'type': 'image', 'value': 'data:image/jpeg;base64,YWJj', 'assetId': 'file_example'})
         self.assertEqual(result['imageCount'], 1)
         self.assertEqual(result['warnings'], [])
 

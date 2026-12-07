@@ -123,9 +123,9 @@ final class ShareParser {
                             } catch(Exception ignored) { bytes=null; }
                             if(bytes==null) bytes=get(base+"?shared_conversation_id="+id+"&inline=false",url);
                             if(bytes.length>8_000_000) throw new IOException("图片过大");
-                            blocks.put(block("image","data:"+imageMime(bytes)+";base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP)));
+                            blocks.put(block("image","data:"+imageMime(bytes)+";base64,"+Base64.encodeToString(bytes,Base64.NO_WRAP)).put("assetId",assetId));
                             imageCount++;
-                        } catch(Exception ex) { blocks.put(block("missing-image",url)); }
+                        } catch(Exception ex) { blocks.put(block("missing-image",url).put("assetId",assetId)); }
                     }
                 }
             }

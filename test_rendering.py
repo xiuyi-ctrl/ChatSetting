@@ -1,10 +1,13 @@
 """Offline browser regression for imported display templates."""
 import json
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
 
 
 ROOT = Path(__file__).resolve().parent
@@ -16,6 +19,102 @@ if not CHROME:
 
 @unittest.skipUnless(CHROME, 'Chrome or Chromium is required for the rendering regression')
 class TemplateRenderingTest(unittest.TestCase):
+    def test_workspace_search_and_reimport(self):
+        complete = Event()
+        assertions = r"""
+(async()=>{
+const check=(ok,label)=>{if(!ok)throw Error(label)};
+const block=value=>({type:'text',value});
+const doc=(answer='Read **CMCL** loss',title='Paper')=>({title,filename:title,type:'link',sourceUrl:'https://chatgpt.com/share/example',imageCount:0,turns:[{question:[block('Question')],answer:[block(answer)],warnings:[]}]});
+try {
+ await workspaceReady;
+ await addDocument(doc());
+ const search=document.querySelector('#search');
+ search.value='CMCL loss';
+ search.dispatchEvent(new Event('input'));
+ check(document.querySelector('#answer p').textContent==='Read CMCL loss' && document.querySelector('#turns .turn'),'visible formatted phrase found');
+ document.querySelector('#searchScope').value='workspace';
+ document.querySelector('#searchScope').dispatchEvent(new Event('change'));
+ check(document.querySelector('#turns .search-result mark').textContent==='CMCL loss','global formatting case');
+ document.querySelector('#turns .search-result').click();
+ check([...document.querySelectorAll('#answer mark')].map(node=>node.textContent).join('')==='CMCL loss','highlights across inline formatting');
+ search.value='';
+ await addDocument({...doc(),sourceUrl:doc().sourceUrl+'/?from=browser#top'});
+ check(docs.length===1,'same source deduplicated');
+ docs[0].bookmarks=[{turn:0,heading:'',occurrence:0,note:'Saved note'}];
+ await addDocument(doc('Read **CMCL** loss with one more word'));
+ check(docs[0].bookmarks[0].turn===0,'unique question retains note after answer edit');
+ const unrelated=doc();
+ unrelated.turns[0].question=[block('Different question')];
+ await addDocument(unrelated);
+ check(docs[0].bookmarks[0].turn===null && docs[0].bookmarks[0].anchor,'unmatched note keeps location clues');
+ await addDocument(doc());
+ check(docs[0].bookmarks[0].turn===0 && docs[0].bookmarks[0].note==='Saved note','restored original location');
+ const saved=doc();
+ saved.turns[0].question.push({type:'image',value:'data:image/png;base64,YWJj',assetId:'file-1'});
+ await addDocument(saved);
+ const missing=doc();
+ missing.turns[0].question.push({type:'missing-image',value:missing.sourceUrl,assetId:'file-1'});
+ missing.turns[0].warnings.push('图片需在原分享页查看');
+ await addDocument(missing);
+ check(docs[0].imageCount===1 && docs[0].turns[0].question[1].type==='image' && docs[0].warnings.length===0,'retains previously imported image');
+ const frame=document.createElement('iframe'); frame.src='/interface-sample.html'; document.body.append(frame);
+ for(let i=0; !frame.contentDocument?.querySelector('.workspace-entry') && i<100;i++)
+  await new Promise(resolve=>setTimeout(resolve,20));
+ check(frame.contentDocument.querySelector('.workspace-entry'),'second tab loaded');
+ await addDocument({...doc(),title:'New',sourceUrl:'https://chatgpt.com/share/new'});
+ let rejected=false;
+ try { await frame.contentWindow.importExtensionDocument({...doc(),title:'Lost',sourceUrl:'https://chatgpt.com/share/lost'}); }
+ catch(error) { rejected=error.message.includes('另一个标签页'); }
+ check(rejected && frame.contentDocument.querySelectorAll('.workspace-entry').length===1,'stale tab reports failure and does not expose unsaved record');
+ check(!(await restore()).docs.some(d=>d.title==='Lost'),'expected imported doc absent from persisted state');
+ document.body.dataset.result='pass';
+} catch(error){document.body.dataset.error=error.message;}
+finally{fetch('/done');}
+})();
+"""
+        class WorkspaceHandler(SimpleHTTPRequestHandler):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, directory=ROOT, **kwargs)
+
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                if self.path in ('/hold', '/done'):
+                    if self.path == '/hold':
+                        complete.wait(12)
+                    else:
+                        complete.set()
+                    self.send_response(204)
+                    self.end_headers()
+                elif self.path == '/check':
+                    page = (ROOT / 'interface-sample.html').read_text(encoding='utf-8')
+                    scripts = '<iframe hidden src="/hold"></iframe><script>' + assertions + '</script>'
+                    content = page.replace('</body>', scripts + '</body>').encode()
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Length', str(len(content)))
+                    self.end_headers()
+                    self.wfile.write(content)
+                else:
+                    super().do_GET()
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), WorkspaceHandler) as server, \
+                tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+            Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                result = subprocess.run(
+                    [CHROME, '--headless', '--disable-gpu', '--no-first-run',
+                     f'--user-data-dir={directory}', '--dump-dom', f'http://127.0.0.1:{server.server_port}/check'],
+                    capture_output=True, check=True, timeout=25,
+                )
+                body_tag = re.search(rb'<body[^>]*>', result.stdout)
+                self.assertIn(b'data-result="pass"', body_tag.group() if body_tag else b'')
+            finally:
+                complete.set()
+                server.shutdown()
+
     def test_contrastive_loss_controls(self):
         sample = '''
 ## Loss example
