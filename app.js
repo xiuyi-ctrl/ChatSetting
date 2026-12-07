@@ -879,15 +879,20 @@ function renderFeatureVector(data) {
   return `<div class="feature-vector" role="img" aria-label="特征值：${values.join('、')}">${swatches}</div>`;
 }
 
-function readLikelihoodModel(template, declarations) {
-  const sliders = [...template.matchAll(/<label>([^<]+)<\/label>[^\r\n]*<\/row>\s*<slider min=\{(-?[\d.]+)\} max=\{(-?[\d.]+)\} step=\{([\d.]+)\} value=\{(\w+)\} onChange=\{\w+\}\/>/g)];
-  if (sliders.length < 1 || sliders.length > 2) return null;
+function readSliderControls(template, declarations) {
+  const sliders = [...template.matchAll(/<label>([^<]+)<\/label>(?:(?!<\/row>)[\s\S])*<\/row>\s*<slider min=\{(-?[\d.]+)\} max=\{(-?[\d.]+)\} step=\{([\d.]+)\} value=\{(\w+)\} onChange=\{\w+\}\/>/g)];
   const defaults = Object.fromEntries([...declarations.matchAll(/\[(\w+),\w+\]\s*=\s*DIL\.useState\((-?[\d.]+)\)/g)].map(([, name, value]) => [name, Number(value)]));
   const controls = sliders.map(([, label, min, max, step, key]) => ({
-    label, min: Number(min), max: Number(max), step: Number(step), value: defaults[key]
+    key, label: label.trim(), min: Number(min), max: Number(max), step: Number(step), value: Object.hasOwn(defaults, key) ? defaults[key] : undefined
   }));
   if (controls.some(({min, max, step, value}) => ![min, max, step, value].every(Number.isFinite) ||
       max <= min || step <= 0 || value < min || value > max)) return null;
+  return controls;
+}
+
+function readLikelihoodModel(template, declarations) {
+  const controls = readSliderControls(template, declarations);
+  if (!controls || controls.length < 1 || controls.length > 2) return null;
   const threshold = Number(template.match(/>=(-?(?:\d+(?:\.\d+)?|\.\d+))\?/)?.[1]);
   if (!Number.isFinite(threshold)) return null;
   const body = declarations.replace(/\s+/g, '');
@@ -1000,7 +1005,56 @@ function bindLikelihoodDemos(root) {
   });
 }
 
+function renderContrastiveLoss(template, declarations) {
+  if (!template.includes('CMCL 损失')) return '';
+  const formula = declarations.replace(/\s+/g, '').match(/=1\/\(1\+([1-9]\d*)\*Math\.exp\(\((\w+)-(\w+)\)\/(\w+)\)\)\}/);
+  if (!formula) return '';
+  const [, count, negative, positive, temperature] = formula;
+  const sliders = readSliderControls(template, declarations);
+  if (!sliders || sliders.length !== 3 || new Set([positive, negative, temperature]).size !== 3) return '';
+  const controls = [positive, negative, temperature].map(key => sliders.find(control => control.key === key));
+  if (controls.some(control => !control) || controls[2].min <= 0 || !Number.isSafeInteger(Number(count))) return '';
+  const caption = template.match(/<caption>([^<]+)<\/caption>/)?.[1];
+  const fields = controls.map(({label, min, max, step, value}) =>
+    `<label><span class="pixel-calculator-label">${escapeHTML(label)} <strong></strong></span><input type="range" min="${min}" max="${max}" step="${step}" value="${value}"></label>`
+  ).join('');
+  return `<section class="component-box pixel-calculator contrastive-loss" data-negative-count="${count}">${caption ? `<p class="component-caption">${escapeHTML(caption)}</p>` : ''}<div class="likelihood-sliders">${fields}</div><dl class="gmm-results" aria-live="polite"><div><dt>正样本指数项占比</dt><dd class="contrastive-probability"></dd></div><div><dt>CMCL 损失</dt><dd class="contrastive-score"></dd></div></dl><div class="contrastive-bar" aria-hidden="true"><span></span></div><div class="pixel-calculator-scale"><span>正样本贡献</span><span>负样本贡献</span></div><button type="button" class="dialog-cancel contrastive-reset">重置参数</button></section>`;
+}
+
+function bindContrastiveLossDemos(root) {
+  root.querySelectorAll('.contrastive-loss').forEach(demo => {
+    const sliders = [...demo.querySelectorAll('input')];
+    const values = demo.querySelectorAll('.pixel-calculator-label strong');
+    const probability = demo.querySelector('.contrastive-probability');
+    const score = demo.querySelector('.contrastive-score');
+    const bar = demo.querySelector('.contrastive-bar span');
+    const update = () => {
+      const [pos, neg, temp] = sliders.map((slider, index) => {
+        values[index].textContent = slider.valueAsNumber.toFixed(2);
+        return slider.valueAsNumber;
+      });
+      const difference = Math.log(Number(demo.dataset.negativeCount)) + (neg - pos) / temp;
+      const loss = Math.max(0, difference) + Math.log1p(Math.exp(-Math.abs(difference)));
+      const share = Math.exp(-loss) * 100;
+      probability.textContent = `${share.toFixed(2)}%`;
+      score.textContent = loss.toFixed(4);
+      bar.style.width = `${share}%`;
+    };
+    sliders.forEach(slider => slider.addEventListener('input', update));
+    demo.querySelector('.contrastive-reset').addEventListener('click', () => {
+      sliders.forEach(slider => { slider.value = slider.defaultValue; });
+      update();
+    });
+    update();
+  });
+}
+
 function renderMarkdown(source) {
+  const contrastiveCards = /((?:^[ \t]*\{@body[^\r\n]*\}[ \t]*\r?\n)+)\s*<card\b[^>]*>((?:(?!<\/card>)[\s\S])*)<\/card>/gm;
+  for (const match of source.matchAll(contrastiveCards)) {
+    const demo = renderContrastiveLoss(match[2], match[1]);
+    if (demo) return renderMarkdown(source.slice(0, match.index)) + demo + renderMarkdown(source.slice(match.index + match[0].length));
+  }
   const likelihoods = /((?:^[ \t]*\{@body[^\r\n]*\}\s*)+)<card\b[^>]*>\s*<title\b[^>]*>([^<]+)<\/title>((?:(?!<\/card>)[\s\S])*?)<caption>([^<]+)<\/caption>\s*<\/card>/gm;
   for (const match of source.matchAll(likelihoods)) {
     const model = readLikelihoodModel(match[3], match[1]);
@@ -1532,6 +1586,7 @@ function render() {
   bindLowBitDemos(document);
   bindGmmDemos(document);
   bindLikelihoodDemos(document);
+  bindContrastiveLossDemos(document);
   document.querySelectorAll('.research-survey').forEach(survey => survey.querySelector('.survey-submit').addEventListener('click', () => {
     const output = survey.querySelector('.survey-prompt');
     if (survey.classList.contains('focus-survey')) {

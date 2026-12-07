@@ -16,6 +16,53 @@ if not CHROME:
 
 @unittest.skipUnless(CHROME, 'Chrome or Chromium is required for the rendering regression')
 class TemplateRenderingTest(unittest.TestCase):
+    def test_contrastive_loss_controls(self):
+        sample = '''
+## Loss example
+{@body const [positive,setPositive]=DIL.useState(0.8)}
+{@body const [negative,setNegative]=DIL.useState(0.4)}
+{@body const [temperature,setTemperature]=DIL.useState(1)}
+{@body const prob=1/(1+3*Math.exp((negative-positive)/temperature))}
+<card gap={3}>
+  <caption>One positive and three negatives.</caption>
+  <row>
+    <label>正样本相似度</label><text>{positive.toFixed(2)}</text>
+  </row>
+  <slider min={-1} max={1} step={0.05} value={positive} onChange={setPositive}/>
+  <row><label>负样本相似度</label></row>
+  <slider min={-1} max={1} step={0.05} value={negative} onChange={setNegative}/>
+  <row><label>温度系数 τ</label></row>
+  <slider min={0.05} max={1} step={0.05} value={temperature} onChange={setTemperature}/>
+  <caption>CMCL 损失</caption>
+</card>
+
+## Following heading
+'''
+        assertions = r'''
+try {
+  document.body.innerHTML = renderMarkdown(sample);
+  bindContrastiveLossDemos(document);
+  const demo = document.querySelector('.contrastive-loss');
+  const [pos, neg, temp] = demo.querySelectorAll('input');
+  const probability = demo.querySelector('.contrastive-probability');
+  const score = demo.querySelector('.contrastive-score');
+  const initial = [probability.textContent, score.textContent];
+  if (initial[0] !== '33.21%' || temp.min !== '0.05' || pos.step !== '0.05') throw Error('initial display');
+  pos.value = neg.value;
+  temp.value = 0.05;
+  temp.dispatchEvent(new Event('input'));
+  if (probability.textContent !== '25.00%' || score.textContent !== '1.3863' ||
+      demo.querySelector('.contrastive-bar span').style.width !== '25%') throw Error('slider updates');
+  demo.querySelector('button').click();
+  if (pos.value !== '0.8' || temp.value !== '1' || score.textContent !== initial[1]) throw Error('reset');
+  if (demo.nextElementSibling.textContent !== 'Following heading' || document.body.textContent.includes('DIL.useState')) {
+    throw Error('component boundary');
+  }
+  document.body.dataset.result = 'pass';
+} catch (error) { document.body.dataset.error = error.message; }
+'''
+        self.assert_rendering(sample, assertions)
+
     def test_imported_svg_flowchart_loads_as_image(self):
         sample = '''
 ## Classification flow
