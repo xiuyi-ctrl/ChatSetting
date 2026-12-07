@@ -1,4 +1,23 @@
 const $ = id => document.getElementById(id);
+const themeButtons = document.querySelectorAll('[data-theme-toggle]');
+function applyTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'night' : 'blue';
+  const label = dark ? '切换到浅色模式' : '切换到深色模式';
+  for (const button of themeButtons) {
+    button.setAttribute('aria-pressed', String(dark));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.querySelector('.theme-icon').textContent = dark ? '☀' : '☾';
+    const caption = button.querySelector('.theme-label');
+    if (caption) caption.textContent = dark ? '浅色模式' : '深色模式';
+  }
+}
+applyTheme(document.documentElement.dataset.theme === 'night');
+themeButtons.forEach(button => button.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'night';
+  applyTheme(dark);
+  try { localStorage.setItem('chatsettingTheme', dark ? 'night' : 'blue'); } catch (_) {}
+}));
 const docs = [];
 let activeDoc = 0;
 let selected = 0;
@@ -1535,7 +1554,6 @@ function updateReadingTools(doc) {
   const sections = answerSections();
   readingSections = sections;
   $('readingTools').hidden = false;
-  $('openSections').hidden = !sections.length;
   for (const [index, heading] of sections.entries()) {
     const button = heading.querySelector('.bookmark-target');
     const markup = bookmarkButton(doc, selected, sections, index);
@@ -1633,13 +1651,13 @@ function renderList() {
 function setMobileView(view) {
   document.querySelector('.app').dataset.mobileView = view;
   if (view === 'list') revealInList($('turns'), $('turns').querySelector('.turn.active'));
-  document.querySelectorAll('.mobile-tabs button').forEach(button => {
+  document.querySelectorAll('.mobile-tabs [data-view]').forEach(button => {
     button.setAttribute('aria-selected', String(button.dataset.view === view));
   });
   if (view === 'read') updateReadingSection();
 }
 
-document.querySelectorAll('.mobile-tabs button').forEach(button => button.addEventListener('click', () => setMobileView(button.dataset.view)));
+document.querySelectorAll('.mobile-tabs [data-view]').forEach(button => button.addEventListener('click', () => setMobileView(button.dataset.view)));
 
 function render() {
   const doc = docs[activeDoc];
@@ -2249,12 +2267,36 @@ $('answer').addEventListener('click', event => {
   const button = event.target.closest('[data-bookmark-turn]');
   if (button) editBookmarkTarget(button);
 });
-$('openSections').addEventListener('click', () => {
+function openReadingSections() {
   $('readingSectionItems').innerHTML = ['本轮开头', ...readingSections.map(heading => heading.textContent.trim())]
     .map((label, index) => `<button type="button" data-reading-section="${index - 1}">${escapeHTML(label)}</button>`).join('');
   $('sectionsDialog').showModal();
   updateReadingSection();
-});
+}
+
+let chapterSwipe = null;
+readingPane.addEventListener('touchstart', event => {
+  chapterSwipe = null;
+  if (event.touches.length !== 1 || !readingSections.length || !matchMedia('(max-width:760px)').matches ||
+      readingPane.closest('.app').dataset.mobileView !== 'read' || event.target.closest('a, button, input, select, textarea, img, svg')) return;
+  for (let target = event.target; target !== readingPane; target = target.parentElement) {
+    if (target.scrollWidth > target.clientWidth + 2 && /^(auto|scroll)$/.test(getComputedStyle(target).overflowX)) return;
+  }
+  const touch = event.touches[0];
+  chapterSwipe = {id: touch.identifier, x: touch.clientX, y: touch.clientY};
+}, {passive: true});
+readingPane.addEventListener('touchend', event => {
+  const start = chapterSwipe;
+  chapterSwipe = null;
+  if (!start || event.touches.length || !readingSections.length || document.querySelector('dialog[open]') ||
+      readingPane.closest('.app').dataset.mobileView !== 'read' || window.getSelection()?.isCollapsed === false) return;
+  const touch = Array.from(event.changedTouches).find(point => point.identifier === start.id);
+  if (!touch) return;
+  const horizontal = touch.clientX - start.x;
+  const vertical = Math.abs(touch.clientY - start.y);
+  if (horizontal >= 64 && horizontal > vertical * 1.5) openReadingSections();
+}, {passive: true});
+readingPane.addEventListener('touchcancel', () => { chapterSwipe = null; }, {passive: true});
 $('closeSections').addEventListener('click', () => $('sectionsDialog').close());
 $('readingSectionItems').addEventListener('click', event => {
   const button = event.target.closest('[data-reading-section]');

@@ -29,6 +29,13 @@ const doc=(answer='Read **CMCL** loss',title='Paper')=>({title,filename:title,ty
 try {
  await workspaceReady;
  await addDocument(doc());
+ check(document.documentElement.dataset.theme==='blue','blue is default');
+ const themeToggle=[...document.querySelectorAll('[data-theme-toggle]')].find(button=>button.getClientRects().length);
+ check(themeToggle && themeToggle.getAttribute('aria-pressed')==='false','theme switch visible');
+ themeToggle.click();
+ check(document.documentElement.dataset.theme==='night' && themeToggle.getAttribute('aria-pressed')==='true' &&
+  getComputedStyle(document.querySelector('.message')).backgroundColor==='rgb(29, 38, 54)','night reading surface');
+ check(getComputedStyle(document.querySelector('#bookmarkEditor')).backgroundColor==='rgb(29, 38, 54)', 'night dialog surface');
  const search=document.querySelector('#search');
  search.value='CMCL loss';
  search.dispatchEvent(new Event('input'));
@@ -78,14 +85,29 @@ try {
   document.querySelector('#nextHit').disabled && document.querySelectorAll('.current-hit').length===2,'next highlighted occurrence');
  document.querySelector('#previousHit').click();
  check(document.querySelector('#readingHitCount').textContent==='1 / 2','previous highlighted occurrence');
- const sectionToggle=document.querySelector('#openSections');
+ check(!document.querySelector('#openSections'),'chapter button removed');
+ const sectionsDialog=document.querySelector('#sectionsDialog');
+ const swipe=(dx,dy,target=document.querySelector('#answer p'))=>{
+  const startPoint={identifier:1,clientX:120,clientY:180};
+  const endPoint={identifier:1,clientX:120+dx,clientY:180+dy};
+  for (const [type,touches,changedTouches] of [['touchstart',[startPoint],[startPoint]],['touchend',[],[endPoint]]]) {
+   const event=new Event(type,{bubbles:true});
+   Object.assign(event,{touches,changedTouches});
+   target.dispatchEvent(event);
+  }
+ };
  if (matchMedia('(min-width:761px)').matches) {
-  check(!sectionToggle.getClientRects().length && document.querySelector('#readingSearch').getClientRects().length,'desktop shows only search navigation');
+  swipe(100,8);
+  check(!sectionsDialog.open && document.querySelector('#readingSearch').getClientRects().length,'desktop shows only search navigation');
  } else {
-  check(sectionToggle.getClientRects().length,'mobile chapter drawer remains available');
-  sectionToggle.click();
+  swipe(-100,4);
+  swipe(80,130);
+  swipe(100,4,document.querySelector('#nextHit'));
+  check(!sectionsDialog.open,'left swipe, vertical scroll and controls do not open drawer');
+  swipe(100,8);
+  check(sectionsDialog.open && document.querySelector('.app').dataset.mobileView==='read','right swipe opens in-reader drawer');
   document.querySelector('[data-reading-section="1"]').click();
-  check(!document.querySelector('#sectionsDialog').open && document.querySelector('#readingLocation').textContent.includes('二、实验'),'in-reader chapter navigation');
+  check(!sectionsDialog.open && document.querySelector('#readingLocation').textContent.includes('二、实验'),'in-reader chapter navigation');
  }
  const chapterStar=document.querySelector('#answer [data-bookmark-section="1"]');
  chapterStar.click();
@@ -97,6 +119,7 @@ try {
  for(let i=0; !frame.contentDocument?.querySelector('.workspace-entry') && i<100;i++)
   await new Promise(resolve=>setTimeout(resolve,20));
  check(frame.contentDocument.querySelector('.workspace-entry'),'second tab loaded');
+ check(frame.contentDocument.documentElement.dataset.theme==='night','saved theme used on new load');
  await addDocument({...doc(),title:'New',sourceUrl:'https://chatgpt.com/share/new'});
  let rejected=false;
  try { await frame.contentWindow.importExtensionDocument({...doc(),title:'Lost',sourceUrl:'https://chatgpt.com/share/lost'}); }
@@ -111,6 +134,9 @@ try {
  bookmarkScope.value='all';
  bookmarkScope.dispatchEvent(new Event('change'));
  check(document.querySelector('#bookmarkItems').textContent.includes('Note from the reading pane'),'all conversations bookmark filter');
+ document.querySelector('#closeBookmarks').click();
+ themeToggle.click();
+ check(document.documentElement.dataset.theme==='blue' && localStorage.getItem('chatsettingTheme')==='blue','return to blue');
  document.body.dataset.result='pass';
 } catch(error){document.body.dataset.error=error.message;}
 finally{fetch('/done');}
